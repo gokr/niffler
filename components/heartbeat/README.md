@@ -15,6 +15,13 @@ attempts use the interval. `enabled:false` parks a record. `heartbeat_list`
 shows schedules; `heartbeat_remove` removes one, never its conversation.
 Creation/removal are approval-gated and tools are on demand.
 
+Three knobs are a declared `heartbeat` settings domain (`config_patch
+heartbeat`): `enabled` (default true), `tickMs` (default 30000, minimum 100)
+and `maxPerDay` (default 4, range 0–96 attempts per record in a rolling
+24-hour window). Setting `enabled` false, or `maxPerDay` to 0, pauses the
+schedules without deleting records. The env spellings survive as the migration
+fallback when the store holds no explicit value:
+
 - `NIF_HEARTBEAT_TICK_MS`: polling interval, default 30000, minimum 100.
 - `NIF_HEARTBEAT_MAX_PER_DAY`: attempts per record in a rolling 24-hour
   window, default 4; the runner independently limits admitted turns.

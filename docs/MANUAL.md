@@ -1137,13 +1137,18 @@ included):
   (non-session) calls broadcast immediately.
 - **Neither** (service mode with no UI attached): the call is **denied**
   with a clear error — the caller sees `approval denied for tool '<name>'`
-  (core's own tools: `approval denied for <name>`) as a normal tool error, the
-  turn continues and nothing is retried silently — never a silent approval.
+  (core's own tools: `approval denied for <name>`) as a normal tool error, and
+  the turn continues — never a silent approval.
 - When a verdict lands, core publishes `ev.approval.resolved {id, ok}` so
   every client dismisses any stale modal.
 - A tool approval that no client answers times out after 5 minutes
   (`timeoutMs`, 300 s) and is denied (the log says `timed out after Ns —
   denying`); a `/limit` keep-going question has its own shorter window (120 s).
+- A denial is memoized for the rest of the turn: a repeat of the same gated
+  call refuses in milliseconds with `already denied in this turn` instead of
+  waiting out another full timeout. The memo clears at every turn start and
+  before a client `invoke`, which is a fresh human interaction and is still
+  asked; a denial does not by itself end the turn.
 - `NIF_AUTO_APPROVE=1` bypasses the gate (headless automation).
 - `NIF_APPROVALS_DEFAULT=auto` is the milder alternative for a resident
   instance nobody watches: it sets the gate mode of conversations nobody has
@@ -3294,6 +3299,15 @@ constraint would report a validation that never happened. `scope` is
 lands. No value enters a frozen prompt prefix — a change is visible at the
 owner's next call. Contract: [research/CONFIG-CONTRACT.md](research/CONFIG-CONTRACT.md).
 
+Core and `heartbeat` ship domains of their own. The `core` domain (store kind
+`core-settings`, id `main`, applied `next turn`) exposes the knobs core itself
+enforces: `attachBudget` (image tokens per request, default 5,000,000),
+`emptyReplyRetries` (re-asks after an empty completion, default 2, range 0–10)
+and `stubDerivable` (default true). `NIF_ATTACH_BUDGET`,
+`NIF_EMPTY_REPLY_RETRIES` and `NIF_STUB_DERIVABLE` remain the migration fallback
+for a store with no explicit value. `heartbeat`'s domain is described under
+[Scheduled turns](#scheduled-turns-heartbeat).
+
 A declaration must name a domain `application` timing — `immediate`,
 `next turn`, `next conversation` or `component restart`; there is no default.
 Per-property `x-config.application` overrides it. `config_get` reports the
@@ -4046,11 +4060,16 @@ Use `heartbeat_set {id, session, prompt, intervalSec}` to schedule turns,
 `heartbeat_list` to inspect them and `heartbeat_remove` to remove a schedule.
 Mutating tools require approval. Busy conversations skip ticks, never queue.
 
-`NIF_HEARTBEAT=0` pauses execution; `NIF_HEARTBEAT_TICK_MS` defaults to 30000;
-`NIF_HEARTBEAT_MAX_PER_DAY` defaults to four turns per record per rolling day.
-The runner independently validates the record and records admission before
-inference. Scheduling reserves attempts before publishing, so a crash can lose
-a tick rather than duplicate work. Status reports attempts, not completion;
+The component's three knobs are a declared `heartbeat` settings domain
+(`config_patch heartbeat`): `enabled` (default true; off pauses ticking and
+keeps every record), `tickMs` (default 30000, minimum 100) and `maxPerDay`
+(default 4, range 0–96 turns per record per rolling day; 0 disables heartbeats
+without deleting records). The `NIF_HEARTBEAT`, `NIF_HEARTBEAT_TICK_MS` and
+`NIF_HEARTBEAT_MAX_PER_DAY` spellings remain the migration fallback when the
+store holds no explicit value. The runner independently validates the record,
+enforces its own `NIF_HEARTBEAT_MAX_PER_DAY` admission limit and records
+admission before inference. Scheduling reserves attempts before publishing, so
+a crash can lose a tick rather than duplicate work. Status reports attempts, not completion;
 results are in the conversation transcript. Heartbeats never grant approvals
 or keep a harness alive: resident servers must run without `NIF_AUTOSTART=1`.
 A scheduled turn inherits its conversation's gate mode like any other turn, so

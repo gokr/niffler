@@ -461,7 +461,11 @@ The opt-in heartbeat component publishes `session {sessionId, content,
 notice:{kind:"heartbeat",id}}`. The runner requires an enabled heartbeat
 record with the same session and prompt, checks `NIF_HEARTBEAT` and the rolling
 24-hour `NIF_HEARTBEAT_MAX_PER_DAY` admission limit, and records a unique
-`heartbeatmark` before inference. Store failures decline admission. A busy
+`heartbeatmark` before inference. The component reads its own
+`enabled`/`tickMs`/`maxPerDay` from a declared `heartbeat` settings domain
+(`config_patch heartbeat`), with the `NIF_HEARTBEAT*` spellings as the migration
+fallback; the runner's admission cap remains `NIF_HEARTBEAT_MAX_PER_DAY`.
+Store failures decline admission. A busy
 runner refuses; scheduled turns never queue. Admitted messages carry the
 heartbeat notice marker in durable history, not in provider-visible metadata.
 Prefix effect: append-only history, unchanged system prompt and tool schemas.
@@ -1559,7 +1563,10 @@ the request is rebroadcast on `ev.approval.request` with `fallback: true`
 so any attached interactive client can step in; direct (non-session) calls
 broadcast immediately. The gate verdict is published on
 `ev.approval.resolved` so other clients dismiss stale modals. Timeout →
-denied. No human reachable → deny. `NIF_AUTO_APPROVE=1` bypasses.
+denied. No human reachable → deny. `NIF_AUTO_APPROVE=1` bypasses. A denial is
+memoized for the rest of the turn, so a repeat of the same gated call refuses
+at once (`already denied in this turn`) rather than waiting out another
+timeout; the memo clears at turn start and before a client `invoke`.
 
 ## Conversation controls (`/approvals`, `/limit`, `/compact`)
 
