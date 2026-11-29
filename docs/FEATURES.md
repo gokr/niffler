@@ -477,6 +477,11 @@ See [MANUAL.md](MANUAL.md) "Approvals"; [WIRE.md](WIRE.md) "Approvals".
   terminal prompt; **deny** when no human is reachable, never a silent grant.
 - Timeouts that deny, a resolution notice that dismisses stale prompts, and a
   per-conversation auto mode that is logged loudly.
+- A denial is memoized for the rest of the turn, so a repeat of the same gated
+  call refuses at once (`already denied in this turn`) instead of waiting out
+  another full timeout; the memo clears at each turn start and before a client
+  `invoke`, which is a fresh human interaction and is still asked. A denial
+  does not end the turn.
 - Persisted per-tool "don't ask again" grants, keyed by tool and, for
   program-shaped calls, by content digest.
 - Program approvals by content: source digest, full source artifact, selected
@@ -568,9 +573,14 @@ See [MANUAL.md](MANUAL.md) "State and configuration", "Environment variables".
 - Environment-driven configuration: every harness variable carries the `NIF_`
   prefix, with `.env` as the local override file and a commented reference
   copy, plus documented precedence rules.
-- Settings that are not env: boot selection, store-backed registries, the
-  conversation header, home/project files (skills, language-server registry,
-  edit-undo store), browser display state, and `var/` derived state.
+- Settings that are not env: boot selection, store-backed registries, declared
+  config domains (`memory`, `core`, `heartbeat` and `git.mutations` among
+  them), the conversation header, home/project files (skills, language-server
+  registry, edit-undo store), browser display state, and `var/` derived state.
+- The optional `config` component: owners declare settings domains and
+  `config_patch`/`config_reset` validate and forward to the owner with
+  compare-and-set; where a historical `NIF_*` spelling exists it remains the
+  migration fallback.
 - The full store kind inventory used by core and components (conversations,
   messages, components, plugins, providers, toolset snapshots, slash table,
   subagent jobs/notices/lineage, programs, profiles, approvals, compaction
