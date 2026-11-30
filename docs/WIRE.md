@@ -1441,9 +1441,10 @@ their workspace and grants were fixed at birth (see "Subagent continuation").
 ## Peer fork and origin provenance
 
 Hidden client tool `agent_fork {source, cwd, fork?}` copies completed history
-using the same balanced cut as a supervised fork, prepares a conversation and
-pins its workspace without starting a turn. It returns `sessionId`, `cwd`,
-`origin`, and `checkpointCopied:false`: compaction checkpoints are not copied;
+using the same replayable-turn selection as a supervised fork, prepares a
+conversation and pins its workspace without starting a turn. It returns
+`sessionId`, `cwd`, `origin`, `fork`, and `checkpointCopied:false`:
+compaction checkpoints are not copied;
 the new conversation receives raw completed history. At birth it snapshots the
 source's explicit `providerOverride`/`modelOverride` selection through the
 runner's normal session controls, not the provider's serving/echo names. A
@@ -1488,15 +1489,17 @@ completed turns before its first request, so the child has READ the
 conversation instead of being told about it. Design and testing:
 docs/research/SUBAGENTS-PLAN.md P1.4 (DSH-STEAL §3).
 
-- **The seed is contiguous-from-0 and replay-valid**: `balancedPrefixLen`
-  walks the transcript with a pending-tool_calls count and stops at the
-  first record that breaks the provider invariants (a user message over
-  unanswered calls, an orphaned tool record, a closing assistant over
-  unanswered calls); a tail ending with pending calls is cut before the
-  dangling assistant. Blocks within that prefix open at a user message and
-  close at an assistant with no `tool_calls` — a steered turn's extra user
-  messages fold into the same block. The fork copies whole blocks only, so
-  the child's first request can never carry a dangling `tool_call_id`.
+- **The seed consists of replayable completed turns.** Blocks open at a user
+  message and close at an assistant with no `tool_calls`. Tool results must
+  match their outstanding call IDs. An interrupted or malformed block is
+  omitted, but the scan resumes at a later user message; later complete
+  turns are not lost. A steer with no outstanding calls can stay in the
+  same block. No tool result is fabricated and the source is not modified.
+  `sessionmeta.fork.skipped` (also returned in the peer fork's `fork` receipt)
+  counts non-summary/non-error source records skipped before or between
+  selected blocks in the requested range. It excludes the unfinished tail
+  and history deliberately excluded by `lastK`/`maxChars`. `uptoId` is the
+  last copied source ID, not a promise that every earlier record was copied.
 - **The one store-ownership exception**: this is the documented case where
   `agent` writes `message` records (core otherwise owns that kind). Safe
   because it is a one-time COPY written before the child's runner exists —
