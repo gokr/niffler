@@ -109,6 +109,61 @@ proc main() =
       if node.id.contains("#heal-"): ok = ok and node.source == nsNotice
     ok)
 
+  # --- a dispatch record sharpens the synthesized body (issue #143) ------
+  # The wording carries the whole feature: "with a record present the call
+  # provably left the harness" is a fundamentally different report from "no
+  # evidence survived", and the replay declaration decides whether re-issuing
+  # is expected to be harmless.
+  let withIntent = @[user("run it"), batch("c1,c2"), tool("c1")]
+  var m = withIntent
+  var n = nodesFor(withIntent)
+  let intents = %*{"c2": {"tool": "bash", "replay": "never",
+                          "component": "bash"}}
+  let ir = healToolPairing("conv", m, n, intents)
+  check("an intent record does not change the repair's SHAPE",
+        ir.added == 1 and ir.dropped == 0 and m.len == withIntent.len + 1, $m)
+  check("the synthesized result still answers the declared call",
+        m[3]{"tool_call_id"}.getStr("") == "c2", $m)
+  let body = m[3]{"content"}.getStr("")
+  check("a recorded dispatch says the call WAS dispatched", 
+        body.contains("THIS CALL WAS DISPATCHED"), body)
+  check("and it still never claims the outcome is known",
+        body.contains("OUTCOME IS UNKNOWN"), body)
+  check("a non-replay-safe tool is reported as unsafe to repeat",
+        body.contains("NO replay safety"), body)
+  check("the intent is named in the durable ledger", block:
+    var found = false
+    for e in ir.entries:
+      if e{"action"}.getStr("") == "synthesized" and
+          e{"callId"}.getStr("") == "c2" and
+          e{"dispatched"}.getBool(false) and
+          e{"replay"}.getStr("") == "never":
+        found = true
+    found, $ir.entries)
+
+  # A replay-safe tool says so, and the difference is not cosmetic: it is the
+  # difference between "go ahead" and "check first".
+  var m2 = withIntent
+  var n2 = nodesFor(withIntent)
+  let safeIntents = %*{"c2": {"tool": "read", "replay": "safe"}}
+  discard healToolPairing("conv", m2, n2, safeIntents)
+  let safeBody = m2[3]{"content"}.getStr("")
+  check("a replay-safe tool reports that re-issuing is harmless",
+        safeBody.contains("declares replay safety"), safeBody)
+  check("and the unsafe wording is absent", 
+        not safeBody.contains("NO replay safety"), safeBody)
+
+  # No record: unchanged from before, and explicitly NOT proof of absence.
+  var m3 = withIntent
+  var n3 = nodesFor(withIntent)
+  discard healToolPairing("conv", m3, n3, nil)
+  let noBody = m3[3]{"content"}.getStr("")
+  check("without a record the wording says most likely never started",
+        noBody.contains("most likely never started"), noBody)
+  check("and admits the evidence write could have been refused",
+        noBody.contains("cannot be ruled out"), noBody)
+  check("the two wordings are genuinely different", noBody != body)
+
   # --- duplicates ---------------------------------------------------------
   let dup = @[batch("x"), tool("x"), tool("x", "second answer")]
   let dupR = repair(dup)

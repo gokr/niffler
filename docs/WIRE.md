@@ -1853,6 +1853,20 @@ keys:
   so it opts in and an operator can revoke it per tool by removing the line.
   An elided result always keeps `role`, `tool_call_id` and `name` and carries
   a `context_recall` pointer, so pairing stays intact and nothing is lost.
+- `replay`: `"safe"` declares that issuing the SAME call twice is harmless, and
+  it is the only value that means anything — absent, unknown or an unregistered
+  tool is `never`. It answers a question `effect` and `derivable` do not:
+  *after a crash, may the model re-issue this call?* Its one consumer is the
+  synthesized result the load-time tool-pair repair writes for a call whose
+  result never reached the store (see "Tool dispatch records" below): the tool
+  and the replay answer are woven into that text, so the model is told whether
+  repeating the call is expected to be harmless or may duplicate work it
+  already did. Read-effect tools that observe and never mutate (`read`, `grep`,
+  `files`, core's `discover`/`context_status`/`activity_list`) declare it;
+  every mutation is left undeclared, which is the pessimistic default. It is
+  deliberately NOT `derivable`: re-obtaining a RESULT and re-issuing an EFFECT
+  are different questions, and a tool whose result cannot be reconstructed
+  (a one-shot build log) can still be perfectly safe to run twice.
 - `writes`: the tool mutates files, so the dispatch gate takes a write lease
   over them from the `locks` component before the call runs
   (docs/research/WRITE-ARBITRATION.md). Two shapes:
@@ -2262,10 +2276,13 @@ Because of that the runner repairs the **projection** when it loads one
 (`healToolPairing`, once per load, not per round):
 
 - a call with no result gets one synthesized `tool` message — an honest
-  "[no result was recorded ... its OUTCOME IS UNKNOWN: the work may have taken
-  effect. Check the workspace/receipts before repeating it, and prefer
-  re-issuing a read over re-running a write]", never a fabricated success —
-  placed after the batch's real results;
+  "[no result was recorded ... its OUTCOME IS UNKNOWN ...]", never a
+  fabricated success — placed after the batch's real results. Its wording is
+  sharpened by the dispatch records described in "Tool dispatch records"
+  below: with a record present it says the call **was dispatched** and reports
+  the tool's `x-harness.replay` answer; with none it says the call most likely
+  never started, while stating that a refused evidence write cannot be ruled
+  out;
 - a `tool` message answering no pending call, or a duplicate of one already
   answered, is dropped from the request.
 
@@ -2279,3 +2296,38 @@ Its entries are the derived repairs (`action:"synthesized"` / `"dropped"`); a
 canonical append the store refuses now STOPS the turn instead of being skipped
 and recorded after the fact, so there is no "lost write" ledger entry to carry.
 `context_status` reports the ledger as `toolPairRepair`.
+
+## Tool dispatch records (`toolintent`)
+
+Core persists the assistant message that declares `tool_calls` **before**
+dispatching, and each result **after** it completes. Between those two writes
+the intent to dispatch existed only in runner memory, so a runner killed inside
+that window left the stored transcript unable to distinguish two very different
+situations: the call ran and only its result was lost, or the call never
+started. The synthesized result above has to warn about both.
+
+The runner therefore writes one record per dispatched call, immediately before
+the request is published (kind `toolintent`, id
+`<convId>:<turnId>:<callId>`, value
+`{conversationId, turnId, callId, tool, component, argsDigest, replay,
+startedAt}`):
+
+- **Present at load ⇒ the call was dispatched.** The record is written before
+  the publish, so its existence is proof — the repair reports a possible
+  side effect it can name, with the arguments fingerprint and the tool's own
+  replay declaration.
+- **Absent ⇒ no evidence**, which the wording reports as "most likely never
+  started" and never as certainty. The write is best-effort: a store that
+  refuses it must not fail a working turn, so its absence cannot prove
+  anything.
+
+A record is deleted once its fate is settled — its result is in the loaded
+projection, or the repair reported it and the model has been told — so the
+kind does not grow with history and the next load does not blame a call
+twice. A record whose turn this load cannot see is left alone: it may belong
+to a live turn whose result is exactly what gets lost next. Records are swept
+with the conversation by `conversation_delete`.
+
+This is evidence, not a journal and not a lock. It does not resume a dead
+turn, does not replay anything, and never makes a turn fail. `context_status`
+reports surviving records under `dispatchIntents`.

@@ -2229,6 +2229,11 @@ discard comp.tool("read", toolSchema(%*{
      # x-harness.derivable in docs/WIRE.md). It is declared, not inferred: a
      # component that cannot guarantee re-obtainability simply omits it.
      "derivable": true,
+     # A lost read RESULT is safe to re-issue: reading twice changes nothing on
+     # disk. Every mutation in this component stays undeclared on purpose — the
+     # default is `never`, because a second `edit` after a lost result would try
+     # to apply an old_string the first one already consumed.
+     "replay": "safe",
      "workspace": {"pathFields": ["path", "glob"],
                    "pathArrayFields": ["paths"],
                    "pathObjectArrayFields": [{"field": "reads",

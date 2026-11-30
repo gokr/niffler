@@ -12,6 +12,7 @@ import natsnim
 import ../sdk/envelope
 import ../sdk/subjects
 import ../sdk/checkout
+import ../sdk/niffler/canonicaljson
 import ../sdk/niffler/sandboxpolicy
 import ../sdk/niffler/procutil
 import approval
@@ -301,6 +302,19 @@ const toolPairRepairKind* = "toolpairrepair"
   ## (core/conversation.nim: recordToolPairRepair). One doc per conversation,
   ## id = the conversation id. Read-only surface: `context_status`.
 
+const toolIntentKind* = "toolintent"
+  ## One doc per IN-FLIGHT tool call (issue #143), written immediately before
+  ## the call goes on the wire and deleted once its fate is settled: id =
+  ## `<convId>:<turnId>:<callId>`. Its only job is to make the crashed window
+  ## legible — a call that was issued and whose result never landed leaves a
+  ## record behind, so a resumed conversation can say "this may already have
+  ## run" instead of pretending it never started.
+  ##
+  ## Deliberately not a journal of every call: a settled call's evidence is the
+  ## transcript itself, and one doc per call kept forever would grow with
+  ## history for no reader. Records are swept with the conversation by
+  ## `conversation_delete` (ids under `<convId>:`).
+
 proc storeGetItem*(ct: CoreTools, kind, id: string,
                    timeoutMs = 5000): tuple[value: JsonNode, rev: int] =
   ## Fetch a document from the store; (nil, 0) when not-found. An
@@ -543,6 +557,116 @@ proc storeDel*(ct: CoreTools, kind, id: string, timeoutMs = 5000) =
   discard dispatchSubjectCall(ct, "svc.store.call", "del",
                               %*{"kind": kind, "id": id}, timeoutMs)
 
+# --- tool dispatch intent (issue #143) -------------------------------------
+#
+# Core persists the assistant message that DECLARES tool_calls before
+# dispatching, and each result after it completes. Between those two writes
+# nothing said a call was ever issued, so a runner killed inside the dispatch
+# window left the stored transcript unable to distinguish "dispatched, effect
+# landed, result lost" from "never dispatched". These records close exactly
+# that window and nothing else: they are written before the publish and swept
+# once a projection carrying the results has loaded.
+#
+# Best-effort on purpose. A store that refuses the write must not fail a turn:
+# the record improves the honest wording of a post-crash report, and losing it
+# degrades to today's vaguer (still honest) message.
+
+proc toolIntentId*(convId, turnId, callId: string): string =
+  convId & ":" & turnId & ":" & callId
+
+proc argsDigest*(args: JsonNode): string =
+  ## A short, stable fingerprint of the arguments a call was issued with:
+  ## enough to tell two calls apart in a `toolintent` record, never a
+  ## re-executable copy of them. Canonical JSON sorts object keys, so the digest
+  ## does not move when a caller reorders them.
+  if args == nil: return ""
+  var h = 0
+  for ch in canonicalJson(args):
+    h = (h * 31 + ord(ch)) and 0x7FFFFFFF
+  $h
+
+proc replayDeclaration*(ct: CoreTools, tool: string): string =
+  ## How this tool behaves if the same call is issued twice after a crash.
+  ## `x-harness.replay: "safe"` is the only declaration that means anything;
+  ## anything else — absent, an unknown value, an unregistered tool — is
+  ## `never`, because guessing "safe" is how a lost `plugin_install` becomes a
+  ## second install. Read from the LIVE schema at dispatch time, so a rebuilt
+  ## component cannot run under its previous declaration.
+  let schema = ct.cat.toolSchema(tool)
+  if schema != nil and schema{"x-harness"}{"replay"}.getStr("") == "safe":
+    return "safe"
+  "never"
+
+type ToolIntent* = tuple[turnId, callId, tool, component, argsDigest,
+                         replay: string]
+
+proc recordToolIntents*(ct: CoreTools, entries: openArray[ToolIntent]) =
+  ## Persist the intent to dispatch, BEFORE the calls are published. An
+  ## unconditional upsert (`expectRev = 0`), so a call id re-issued by a
+  ## resumed turn rewrites its own record instead of conflicting with it.
+  if ct.nested == nil or ct.nested.session.len == 0: return
+  for e in entries:
+    try:
+      discard ct.storePutRev(toolIntentKind,
+        toolIntentId(ct.nested.session, e.turnId, e.callId),
+        %*{"conversationId": ct.nested.session, "turnId": e.turnId,
+           "callId": e.callId, "tool": e.tool, "component": e.component,
+           "argsDigest": e.argsDigest, "replay": e.replay,
+           "startedAt": epochTime()}, expectRev = 0, timeoutMs = 2000)
+    except CatchableError:
+      discard
+
+proc loadToolIntents*(ct: CoreTools, convId: string): JsonNode =
+  ## The records still present at load time, keyed by call id, in the shape
+  ## `healToolPairing` consumes: `{callId: {tool, replay, component}}`. An
+  ## unreachable store answers an empty object, so the repair falls back to its
+  ## evidence-free wording — the same thing a harness without this record says.
+  result = newJObject()
+  try:
+    for item in ct.storeListAll(toolIntentKind, convId & ":"):
+      let v = item{"value"}
+      if v == nil or v.kind != JObject: continue
+      let callId = v{"callId"}.getStr("")
+      if callId.len == 0: continue
+      result[callId] = %*{"tool": v{"tool"}.getStr(""),
+                          "replay": v{"replay"}.getStr(""),
+                          "component": v{"component"}.getStr("")}
+  except CatchableError:
+    result = newJObject()
+
+proc settleToolIntent*(ct: CoreTools, convId, turnId, callId: string) =
+  ## Delete one record once its result has been committed: from that moment the
+  ## transcript is the record, and a leftover entry would make the next load
+  ## report a loss that never happened. This is the LIVE half of the sweep
+  ## (clearToolIntentIds is the load half); together they keep the kind bounded
+  ## to calls genuinely in flight or genuinely lost.
+  if convId.len == 0 or callId.len == 0: return
+  try:
+    ct.storeDel(toolIntentKind, toolIntentId(convId, turnId, callId),
+                timeoutMs = 2000)
+  except CatchableError:
+    discard
+
+proc clearToolIntentIds*(ct: CoreTools, convId: string,
+                         callIds: openArray[string]) =
+  ## Delete the named calls' records. Called once a projection has loaded and a
+  ## record's fate is settled — its result is in the projection, or the repair
+  ## reported it and the model has been told. Records for calls this load
+  ## cannot see are left alone: they may belong to a live turn whose result is
+  ## what gets lost next. Best-effort, like the write.
+  if callIds.len == 0: return
+  try:
+    var wanted = initHashSet[string]()
+    for c in callIds: wanted.incl c
+    for item in ct.storeListAll(toolIntentKind, convId & ":"):
+      let v = item{"value"}
+      let callId = if v == nil or v.kind != JObject: "" else: v{"callId"}.getStr("")
+      if callId.len == 0 or callId notin wanted: continue
+      try: ct.storeDel(toolIntentKind, item{"id"}.getStr(""))
+      except CatchableError: discard
+  except CatchableError:
+    discard
+
 proc contextStatus*(ct: CoreTools, sessionId: string): JsonNode =
   ## Read-only context health for one conversation: the numbers an operator (or
   ## the model itself) needs to see a loss coming, and to reconstruct one that
@@ -629,6 +753,15 @@ proc contextStatus*(ct: CoreTools, sessionId: string): JsonNode =
       if repaired != nil and repaired.kind == JObject: repaired else: newJNull()
   except CatchableError as e:
     doc["toolPairRepairError"] = %e.msg
+  # Surviving dispatch records (kind toolintent, issue #143): calls that were
+  # issued and whose fate this conversation has not settled yet. They are the
+  # evidence behind the wording of a synthesized result, and reading them here
+  # is what lets an operator see the same thing the model was told.
+  try:
+    let intents = ct.loadToolIntents(sessionId)
+    doc["dispatchIntents"] = intents
+  except CatchableError as e:
+    doc["dispatchIntentsError"] = %e.msg
   # Omission notices are synthetic projection nodes, NOT canonical messages.
   # Report durable loss attribution instead of scanning the entire transcript
   # (which cannot find the runner's notices). This is not their rendered text.
@@ -1052,7 +1185,10 @@ proc handleCoreTool*(ct: CoreTools, tool: string, args: JsonNode): JsonNode =
       # Per-conversation file-tool state (edit undo records + seen digests)
       # is scoped by session id, so it goes with the conversation that owns
       # it instead of lingering in the store forever.
-      for kind in ["edit-undo", "edit-seen", "diagnostic"]:
+      # `toolintent` belongs here too: its records are addressed under the
+      # conversation id, and a leaked one would make this conversation's id
+      # report a dispatch that belongs to history nobody can read any more.
+      for kind in ["edit-undo", "edit-seen", "diagnostic", toolIntentKind]:
         for item in ct.storeListAll(kind, sessionId & ":"):
           try:
             discard ct.dispatchToolCall("del",
