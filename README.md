@@ -80,20 +80,24 @@ npm-based MCP servers. Niffler uses the pure-Nim
 installation is needed, and the bus itself is the `nats-server` this repo
 builds into `var/bin` — never an external install.
 
-For a one-line install, `scripts/bootstrap.sh` finds or creates the clone,
-installs the prerequisites, then runs `make setup`, `make release` and
-`make install-tui`:
-`curl -fsSL https://raw.githubusercontent.com/gokr/niffler/main/scripts/bootstrap.sh | bash`.
-The steps below are the manual development setup (`make build` produces
-debug binaries; the installer uses optimized release binaries).
+For the one-line install:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/gokr/niffler/main/scripts/bootstrap.sh | bash
+```
+
+Add your provider settings to the checkout’s `.env`, then run `niffler-tui`.
+Bootstrap builds optimized binaries once and installs the TUI and PATH
+wrappers. Use `--server` for a headless build without wrappers or the TUI.
+
+For development, build debug binaries instead:
 
 ```bash
 git clone https://github.com/gokr/niffler.git
 cd niffler
 make setup                    # Ubuntu/macOS prerequisites and Nimble deps
 cp .env.example .env          # add an LLM API key; edit other settings as needed
-make build                    # core + components (no UI toolchain)
-make install-tui              # PATH entries + the niffler-tui terminal client
+make install-tui              # builds debug binaries and installs the chat client
 niffler-tui                   # terminal chat; boots this clone's harness
 ```
 
@@ -142,7 +146,7 @@ desktop UI is a plugin (`gokr/niffler-ui`), so its own build targets live there.
 | `make test-server` | the bus-contract suite (each test owns a private NATS + `NIF_ROOT`) |
 | `make test-<name>` | one component's contract test, e.g. `make test-fetch` |
 | `make gotest` | Go unit tests and vet (`-race` where it matters) |
-| `make clean` | remove binaries/compiler caches only; preserve store, benchmarks and runtime data |
+| `make clean` | remove Make-owned binaries and compiler caches; preserve plugin binaries, store and runtime data |
 | `make help` / `make help-tests` / `make help-advanced` | grouped everyday, test and advanced commands |
 | `make stop` / `make stop-all` | stop this checkout / all checkouts (legacy: `down-here` / `down`) |
 | `make down` | stop stray harnesses, components and bus processes anywhere on the machine |

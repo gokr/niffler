@@ -65,7 +65,7 @@
 | `var/models/`、`var/processes/`、`var/repomap-tags/`、`var/fetch/` | 元件狀態：models.dev 目錄快取、背景程序記錄、repomap 標籤快取、溢出的 fetch 主體 |
 | `var/nats-pid` | 生成的匯流排 core 的 pid（僅用於崩潰清理 — 執行中的 core 在退出時停止自己的匯流排） |
 | `var/build/` | 代理建置元件的原始碼檔案（builder 的暫存目錄）：Nim 為一個 `<name>.nim`，Go 和 TypeScript 為整個專案目錄（`go.mod`、`package.json`/`tsconfig.json`、`node_modules/`、`dist/`）。它是代理建置元件原始碼的**唯一**副本 — 持久化的 `component` 記錄不攜帶任何原始碼，因此 `make clean` 保留此目錄（僅刪除編譯後的二進位檔） |
-| `var/nimcache/`、`nimcache/` | 編譯快取；`make clean` 僅刪除這些目錄和 `var/bin/`，保留儲存、基準結果、日誌、外掛和代理建置的原始碼 |
+| `var/nimcache/`、`nimcache/` | 編譯快取；`make clean` 僅刪除這些快取和 Make 管理的二進位檔，保留儲存、基準結果、日誌、外掛和代理建置的原始碼 |
 
 ### Shipped components
 
@@ -399,7 +399,7 @@ Niffler 沒有單一設定檔。環境用於啟動決策，儲存文件與對話
 | `NIF_SPAWN_WAIT_MS` | `core.spawn` 在使呼叫失敗前，等待新元件在目錄中註冊的時間（限制 250–120000）；當目錄記錄到拒絕時等待會提早結束，因此此旋鈕只約束沉默的元件 | `5000` |
 | `NIF_TRUST` | 此 harness home 是否可以執行 checkout 攜帶的程式碼：`always` 信任，`never` 拒絕，`ask` 在有 tty 時詢問（否則拒絕）。未設定時先查 `var/home-trust`（人類記錄的答覆），再把已執行過的 home（存在 `var/store.db` + `var/logs`）視為已信任，以免升級停用可用的安裝；否則在有 tty 時詢問（無人可問時不信任）。不受信任的 home 仍會啟動並可檢查；只跳過非 bootstrap 的 manifest 自啟動元件與持久化 spawn 記錄，啟動日誌會逐一列出 | 未設定 |
 
-**建置與腳本旋鈕**——由 harness 周圍的腳本讀取，絕不由元件讀取：`NIF_BIN_DIR`（`scripts/install.sh` 將 PATH 項目連結進去的 bin 目錄）、`NIF_BUILD_LOCK`（`scripts/with-build-lock.sh` 以 flock 鎖定的鎖檔——建置時排他，測試執行時共享）、`NIF_NATS_CLI`（`examples/dialog/dialog.sh` 驅動的 nats CLI——此處唯一一個元件確實會讀取的項目：僅在 `nats` 既不在 `PATH` 也不在 `$HOME/go/bin` 時才會查詢它）、`NIF_CONF_KEEP`，加上測試輔助 `NIF_STORE_BIN` 與 `NIF_REPO_ROOT`。`NIF_LSP_BIN` 與 `NIF_LSP_BIN_DIRS` 是執行時變數，留在上表。鎖只涵蓋 `make`：`builder.build` 在其外執行，因此執行時元件建置可能與 `make build` 競爭——而 `make clean` 會在其下刪除 `var/bin` 與 `var/build`。當 agent 正在建置元件時，請停止 harness。
+**建置與腳本旋鈕**——由 harness 周圍的腳本讀取，絕不由元件讀取：`NIF_BIN_DIR`（`scripts/install.sh` 將 PATH 項目連結進去的 bin 目錄）、`NIF_BUILD_LOCK`（`scripts/with-build-lock.sh` 以 flock 鎖定的鎖檔——建置時排他，測試執行時共享）、`NIF_NATS_CLI`（`examples/dialog/dialog.sh` 驅動的 nats CLI——此處唯一一個元件確實會讀取的項目：僅在 `nats` 既不在 `PATH` 也不在 `$HOME/go/bin` 時才會查詢它）、`NIF_CONF_KEEP`，加上測試輔助 `NIF_STORE_BIN` 與 `NIF_REPO_ROOT`。`NIF_LSP_BIN` 與 `NIF_LSP_BIN_DIRS` 是執行時變數，留在上表。鎖只涵蓋 `make`：`builder.build` 在其外執行，因此執行時元件建置可能與 `make build` 競爭——而 `make clean` 會在其下刪除 Make 管理的二進位檔（但保留外掛和 `var/build` 原始碼）。當 agent 正在建置元件時，請停止 harness。
 
 每個 Niffler 變數都帶有 `NIF_` 前綴，因此 harness 絕不會與使用裸慣例（`NATS_URL`、`OPENAI_API_KEY`）的工具衝突。
 
@@ -3111,7 +3111,7 @@ make test-bash      # ... or just one — `make help` lists every target
 harness 並行——`scripts/run-tests.sh` 正是靠這點來池化整套件。儲存庫
 建置寫入（`make build`、`make clean`）由 `scripts/with-build-lock.sh`
 序列化；執行時的 `builder.build` 不取該鎖，因此在第二個終端機的
-`make clean` 會在執行中的建置底下刪除 `var/bin`（但保留 `var/build` 原始碼）。
+`make clean` 會在執行中的建置底下刪除 Make 管理的二進位檔（但保留外掛和 `var/build` 原始碼）。
 代理建置的測試元件使用沙箱本地的 Nim 快取。
 
 有幾個測試帶有自己的 fixture，而非真正的模型：
@@ -3231,7 +3231,7 @@ make doctor         # check prerequisites
 make ram            # RAM of running stacks (harness + components + nats + clients)
 make down-here      # stop this checkout's harness, components and spawned bus
                     # only — bench worktrees and other clones survive
-make clean          # remove only var/bin/, var/nimcache/, nimcache/; preserve data
+make clean          # remove Make-owned binaries and caches; preserve plugins and data
 ```
 
 - **無頭服務模式**（無 tty，供 UI／自動化使用）：

@@ -70,7 +70,7 @@ A one-file index of every shipped capability (not a reference) is
 | `var/models/`, `var/processes/`, `var/repomap-tags/`, `var/fetch/` | component state: the models.dev catalog cache, background-process records, the repomap tag cache, spilled fetch bodies |
 | `var/nats-pid` | pid of the bus core spawned (crash cleanup only — a live core stops its own bus on exit) |
 | `var/build/` | source files of agent-built components (builder's scratch dir): one `<name>.nim` for Nim, a whole project directory for Go and TypeScript (`go.mod`, `package.json`/`tsconfig.json`, `node_modules/`, `dist/`). It is the **only** copy of an agent-built component's source — the persisted `component` record carries none, so `make clean` preserves this directory (but removes its compiled binaries) |
-| `var/nimcache/`, `nimcache/` | compiler caches; `make clean` removes only these and `var/bin/`, preserving all other runtime state, benchmark results, logs, plugins and agent-built sources |
+| `var/nimcache/`, `nimcache/` | compiler caches; `make clean` removes these caches and Make-owned binaries, not plugin binaries, preserving all other runtime state, benchmark results, logs, plugins and agent-built sources |
 
 ### Shipped components
 
@@ -5475,8 +5475,8 @@ arguments…}` — approval-gated, like every `spawn`.
 ## Recovery
 
 `var/` contains durable store and benchmark data alongside build output.
-`make clean` deletes only `var/bin/`, `var/nimcache/` and `nimcache/`;
-never delete `var/` wholesale; and a `store` that
+`make clean` deletes only Make-owned binaries and compiler caches; plugin
+binaries stay in `var/bin/`. Never delete `var/` wholesale. A `store` that
 refuses to start means another process still holds the lock
 (`var/store.db.lock`), not a stale file: `make down`
 or kill the stale store and the kernel releases it. If the agent
@@ -5757,7 +5757,7 @@ make doctor         # check prerequisites
 make ram            # RAM of running stacks (harness + components + nats + clients)
 make down-here      # stop this checkout's harness, components and spawned bus
                     # only — bench worktrees and other clones survive
-make clean          # remove only var/bin/, var/nimcache/, nimcache/; preserve data
+make clean          # remove Make-owned binaries and caches; preserve plugins and data
 ```
 
 - **Headless service mode** (no tty, for UIs/automation):

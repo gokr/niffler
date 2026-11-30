@@ -1,7 +1,9 @@
 # Proposal: simplify Niffler installation and builds
 
-**Status: proposed.** This follows Inkling 2 Mini’s installation audit. The
-first priority is to make rebuilds safe, not to add another installer.
+**Status: first pass implemented; remaining changes proposed.** Build mode
+switches and `clean` now leave plugin binaries alone. Bootstrap builds once,
+then calls the existing TUI/wrapper installer. `make setup` no longer installs
+Node. This follows Inkling 2 Mini’s installation audit.
 
 ## Three supported paths
 
@@ -9,14 +11,15 @@ first priority is to make rebuilds safe, not to add another installer.
 | --- | --- | --- |
 | First-time user | Existing one-line bootstrap | Install the stable tag and the TUI by default; print `niffler-tui` as the next command. Preserve the pinned-ref and headless/server options. |
 | Contributor | `make setup`, `make build`, `make test` | Install required compiler/system dependencies; build and test from the checkout. No Node, LSP or model downloads by default. |
-| Maintainer/benchmarker | `make build-release` | Build optimized binaries without changing a running dev install. Keep `make release` as a compatibility alias after migrating its callers. Neither target publishes. |
+| Maintainer/benchmarker | `make build-release` (`make release` also works) | Build optimized binaries into `var/bin` without deleting plugins. Separate staging is proposed below. Neither target publishes. |
 
 ## 1. Separate build ownership from runtime ownership
 
-Today debug/release mode is tracked in `var/bin/.mode`. Both mode switches
-can delete `var/bin/*`; shipped binaries are rebuilt but plugin binaries in
-that directory are not. Mode switches and `clean` should not be implicit
-plugin uninstall operations.
+Previously debug/release switches could delete `var/bin/*`, rebuilding
+shipped binaries but not installed plugins. The first pass keeps the existing
+output location and compatibility targets: a flags stamp under the build
+lock invalidates only shipped Nim binaries. `clean` uses the shipped and test
+target inventories. Separate staging and explicit promotion are follow-ups.
 
 - Use the Makefile's shipped target inventory as the source of truth for
   build-owned paths, including test fixtures where appropriate. Do not infer
@@ -78,6 +81,24 @@ don't replace it with a loop invoking each focused target. Retain focused
 rules only where the fixture, environment and lock semantics really match.
 Run the full gate from a clean tree and a warm tree, and verify neither a test
 nor a focused shortcut silently boots the developer's live harness.
+
+## 4. Give the TUI a `/plugin` picker (companion-repo follow-up)
+
+- Open **Installed** by default. Populate it from `plugin_installed` on the
+  connected harness, not from local files or the live catalog alone. Show the
+  package name, source, pinned ref and commit. Installed does not mean running.
+- Offer **Browse** with search (`plugin_search`), and show which results are
+  already installed. Selecting a result opens details, including the repository
+  and version; it does not install on selection. Also allow an explicit repo/ref
+  for packages not found by search.
+- Confirm Install, Update/Repair and Remove in the picker. Dispatch the existing
+  lifecycle tools through the normal approval path; the UI confirmation does not
+  replace component approvals. Refresh Installed after a successful operation.
+  Leave the result visible on failure and distinguish offline from empty.
+- A follow-up to `plugin_installed` can report per-component binary presence
+  and runtime state. Until then, don't infer “healthy” from the install record.
+  Keep host prerequisites and optional runtimes out of the plugin picker unless
+  they actually use the plugin lifecycle.
 
 Prebuilt downloads, packaging changes and release automation are separate
 projects. None is required to fix destructive rebuilds or streamline the
