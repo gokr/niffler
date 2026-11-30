@@ -46,13 +46,14 @@ branches are independent and are not counted as merged until they land on main.
    fallback everywhere else); what is missing is calibration and real-use
    evidence, not the code. See [MEMORY.md](research/MEMORY.md) and
    [MEMORY-MILESTONE.md](MEMORY-MILESTONE.md).
-3. **Next boundary work is filesystem enforcement, not the foundation.**
-   Persisted human-controlled policy (fail-closed), uniform dispatch
-   propagation and strict Linux `bash` reach have landed (see "Pillar 3"
-   below); what remains of the conversation sandbox is the filesystem tools
-   (item 3), network permission, and Seatbelt. Worktree allocation and writer
-   liveness remain separate gaps. Scope the release from verified results, not
-   the week estimates in an older schedule.
+3. **Filesystem enforcement landed; what remains is network permission and
+   Seatbelt.** Persisted human-controlled policy (fail-closed), uniform dispatch
+   propagation, strict Linux `bash` reach and — since issue #91 item 3 — the
+   in-process file tools acting on the same policy have landed (see "Pillar 3"
+   below), together with read-only launcher roots. The remaining boundary work
+   is network permission as its own policy and Seatbelt on real Mac hardware.
+   Worktree allocation and writer liveness remain separate gaps. Scope the
+   release from verified results, not the week estimates in an older schedule.
 
 ## Bus ownership hardening
 
@@ -115,7 +116,7 @@ isolation and stays repinnable).
 | Feature | Implemented on main | Still open |
 |---|---|---|
 | Write arbitration | Durable `locks` peer; session dispatch claims; path-bound and opaque writers; harness-state claims for plugins; explicit no-claim declarations; nested Fabric calls; worktree ownership and lifecycle; restart/outage/TTL contracts | Automatic worktree allocation by policy; fencing or confirmed termination for writers that outlive leases; evidence-based completion adjudication is a separate feature |
-| Sandboxing | Opt-in synchronous Linux bwrap shell guard at two reaches (`compat`: host readable; `strict`: workspace + approved roots); launch-time checks, environment clearing, network isolation, configured masks; partial component mask checks; fail-closed per-conversation policy (revisioned, human-only, inherited at birth) propagated through every dispatch path; policy-driven foreground `bash` enforces deny patterns and write roots under strict reach | Filesystem-tool enforcement (item 3); network permission as its own policy; conditional grants; revocation reaching live children; guarded background execution; Seatbelt and real Mac validation; migration off the global masks |
+| Sandboxing | Opt-in synchronous Linux bwrap shell guard at two reaches (`compat`: host readable; `strict`: workspace + approved roots); launch-time checks, environment clearing, network isolation, configured masks; fail-closed per-conversation policy (revisioned, human-only, inherited at birth) propagated through every dispatch path; policy-driven foreground `bash` enforces deny patterns, write roots and read-only roots (`--ro-allow`) under strict reach; the in-process file tools (`read`, `edit`, `write`, `replace_across`, `undo_last_edit`, `grep`, `files`) enforce the same policy through `sdk/niffler/fsgate.nim` (canonical-path roots, read/write split, deny basenames, fail-closed on an unreadable policy) | Other readers (`git`, `lsp`, `repomap`, MCP servers, builder) keep their existing reach until they declare `x-harness.sandbox`; network permission as its own policy; conditional grants; revocation reaching live children; guarded background execution; Seatbelt and real Mac validation; migration off the global masks |
 | Fleet | SSH/Incus/Lima provisioning and lifecycle; pinned receipts; named trusted-worker delegation, paged reports, continuation, durable notices and inbox; queued and active cancellation paths | Real-worker delegated-goal and remote-cancel acceptance; blocked/approval interaction; optional artifact retrieval, retention and authentication; see [FLEET-SIMPLIFICATION.md](FLEET-SIMPLIFICATION.md) |
 | Long-term memory | Optional repo-scoped fact component, revision history, bounded append-only recall (birth, post-compaction and one task-entry query recall), worktree-shared scope, visible activity records, declared settings domain, text ranking plus opt-in SQLite semantic retrieval with revision-checked derived vectors, local nomic installer/launcher, and contract/live tests | Independent real-use validation of recall quality, correction, safety and visibility; threshold calibration against a chosen embedder; TiDB vector retrieval; client renderer release |
 | Vision path | Tool results may carry `images` (`docs/WIRE.md` "Tool results"): core validates them against the byte-sniffed allowlist, stores them as attachment docs under the tool message, and materializes them through the same budget/projection rule as a dropped image; `read` answers an image path with the image plus a caption; elision drops refs with text so a superseded screenshot leaves the projection | Re-encoding an oversized capture (reported today, never silently downscaled — needs an image codec in a component plus a bound on its output); provider-specific degradation beyond the honest elision marker; TUI-side rendering of tool images |
@@ -139,18 +140,25 @@ this pillar names — automatic *allocation* (a conversation does not yet get a
 tree by policy, only by asking) — plus fencing for writers that outlive leases.
 See [WRITE-ARBITRATION.md](research/WRITE-ARBITRATION.md).
 
-### Sandboxing: guard, policy and strict bash shipped; filesystem tools unfinished
+### Sandboxing: guard, policy, strict bash and filesystem tools shipped; network and Seatbelt unfinished
 
 The implementation is on `main`, not an unmerged branch. There are two entry
 points and they are not the same authority: the operator env guard
 (`NIF_BASH_SANDBOX=on`, default `compat` reach — writes confined, host still
 readable except masks) and a per-conversation policy
 (`session {sandbox}`, human-only, always `strict` reach — the host root is not
-mounted). Do not describe the first as read confinement, and do not describe
-either as whole-conversation confinement: the filesystem tools still act under
-the workspace set. Guarded background commands refuse; Seatbelt is not
-implemented. Availability is not enforcement attestation, and a readback that
-says `configured` is not `applied`.
+mounted, and read-only roots reach the launcher as explicit read binds).
+Do not describe the first as read confinement, and do not describe either as
+whole-conversation confinement: `read`, `edit`, `write`, `replace_across`,
+`undo_last_edit`, `grep` and `files` now honor the same policy at the single
+point where each opens a file (`sdk/niffler/fsgate.nim`), but every other
+component — `git`, `lsp`, `repomap`, MCP servers, the builder — keeps its
+existing reach until it declares `x-harness.sandbox`. That reach is
+the tools' own, not a kernel boundary: canonical-path-then-open, and a same-user
+process outside the harness is not governed at all.
+Guarded background commands refuse; Seatbelt is not implemented. Availability is
+not enforcement attestation: a readback that says `configured` is not `applied`,
+and `seams` names which halves act on the policy.
 
 Use [SANDBOX-BASH-STATUS.md](research/SANDBOX-BASH-STATUS.md) for current
 experimental behavior and [SANDBOX-CONVERSATION-POLICY.md](research/SANDBOX-CONVERSATION-POLICY.md)
@@ -461,16 +469,20 @@ read as "off" when the store or the record is unreadable; children inherit at
 birth or refuse to start; dispatch injects the same snapshot on serial,
 parallel, `invoke` and nested paths; and a policy-enabled foreground `bash`
 launch on Linux runs under strict bubblewrap reach with the policy's denied
-files masked, refusing read-only roots and unsupported deny patterns rather than
-silently running wider. `make test` covers it (`t_sandbox_conversation`,
-`t_sandbox_propagation`, `t_sandbox_strict`, `t_bash_guard`, plus
+files masked, read-only roots bound read-only, and unsupported deny patterns
+refusing rather than silently running wider. Since issue #91 item 3 the
+in-process file tools enforce the same policy. `make test` covers it
+(`t_sandbox_conversation`, `t_sandbox_propagation`, `t_sandbox_strict`,
+`t_bash_guard`, `t_fsgate_unit`, `t_sandbox_fstools`, plus
 `t_transcript_safety` for outage paths).
 
-What this milestone does **not** claim: the filesystem tools (item 3), network
-permission, Seatbelt, or a unified roots authority — sandbox roots and the write
-fence remain separate records, so a sandbox-approved root can still be refused
-by the fence. Readbacks say `enforced: false`; do not call a conversation
-sandboxed. Next engineering task remains item 3.
+What this milestone does **not** claim: the rest of the component surface
+(`git`, `lsp`, `repomap`, MCP servers, the builder), network permission,
+Seatbelt, or a unified roots authority — sandbox roots and the write fence
+remain separate records, so a sandbox-approved root can still be refused by the
+fence. Readbacks keep saying `enforced: false` for the whole conversation and
+name the enforcing halves in `seams`; do not call a conversation sandboxed.
+Next engineering task is network permission, then Seatbelt.
 
 Numbered work below is unchanged, with delivery state marked:
 
@@ -644,12 +656,13 @@ predetermined.
    artifact-first numbering in [FLEET.md](FLEET.md). The outcome is to assign a
    goal to another Niffler and get a useful report, not just remote management
    or badges.
-2. **Finish the conversation-sandbox slice.** Items 1, 2 and 4 are done
+2. **Finish the conversation-sandbox slice.** Items 1, 2, 3 and 4 are done
    (persist/resume with a human-only seam, uniform dispatch propagation, strict
-   foreground Linux bash). What remains is item 3 — the filesystem tools —
-   with traversal/cache/undo/diff paths and new-file parents, plus network
-   permission, conditional approvals, background lifecycle and Seatbelt; each
-   gets its own acceptance gate, and a skipped Mac test is not a pass.
+   foreground Linux bash, and the in-process file tools with traversal,
+   undo/diff and new-file-parent paths covered). What remains is network
+   permission, conditional approvals, background lifecycle, extending the
+   declaration to the other readers, and Seatbelt; each gets its own acceptance
+   gate, and a skipped Mac test is not a pass.
 3. **Expose context health and recovery.** Read-effect `context_status` now
    reports persisted window/usage, shared thresholds, `trimThrough`, structured
    loss attribution, projection coverage and retained snapshot metadata. Usage

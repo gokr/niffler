@@ -2601,6 +2601,20 @@ proc sandboxPolicyFor*(ct: CoreTools): JsonNode =
     # reports the default it is running under rather than nothing.
     let loaded = ct.loadSandboxPolicy(session, ct.nested.workspace)
     doc = encodeSandboxPolicy(loaded.policy)
+    # The conversation's OWN workspace is always inside its own policy
+    # (`ensureWorkspace`), resolved HERE against the runner's authoritative
+    # cwd. Without it a conversation whose workspace MOVED (a worktree move, a
+    # repin) would have every filesystem tool refuse the single tree it works
+    # in — a sandbox refusing its own home. It cannot widen beyond the tree
+    # relative paths already resolve from, and it leaves enablement and deny
+    # rules untouched. Deliberately NOT folded into loadSandboxPolicy: the
+    # inheritance path passes the CHILD's workspace to that loader, and a
+    # loader that widened would make `sandbox_inherit`'s containment check
+    # vacuous.
+    if loaded.policy.enabled:
+      var effective = loaded.policy
+      effective.ensureWorkspace(ct.nested.workspace)
+      doc = encodeSandboxPolicy(effective)
     doc["rev"] = %loaded.rev
     doc["persisted"] = %loaded.persisted
     # Stamped HERE, not left for a consumer to infer. A component that had to
@@ -2608,6 +2622,12 @@ proc sandboxPolicyFor*(ct: CoreTools): JsonNode =
     # optimistically, and "configured" would silently become "sandboxed" in some
     # component's own wording. False until a stage that confines something.
     doc["enforced"] = %false
+    # WHICH halves actually act on the policy. `enforced` answers the
+    # whole-conversation question (still no); this answers "is a confined read
+    # actually confined", which since issue #91 item 3 is yes for the file
+    # tools and the policy-driven shell guard. A reader that saw only
+    # `enforced: false` would conclude reads are unconfined and stop there.
+    doc["seams"] = %*{"filesystem": "enforced", "shell": "enforced"}
   except CatchableError:
     # Unreadable policy must not read as "no policy": a component that sees nil
     # would take its unrestricted path. An explicit unreadable marker lets an

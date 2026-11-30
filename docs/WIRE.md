@@ -1314,24 +1314,51 @@ unreadable policy arrives as an explicit `unreadable: true` marker rather than
 absent. The snapshot is cached ~2 s per conversation so a human update is seen
 promptly without a store read per tool call.
 
-**Experimental foreground `bash` guard on Linux.** Policy-driven calls opt
+**Policy-driven foreground `bash` guard on Linux.** Policy-driven calls opt
 into `__sandbox`. Before launching, the guard resolves the policy's deny
 patterns — exact basenames only, `.env` by default — to the concrete files under
 the workspace and WRITE roots and hands them to the launcher as masks; a glob,
 path or otherwise unsupported pattern refuses the launch, because masking
-nothing while reporting protection is worse than not running. Read-only roots
-still have no launcher vocabulary, so a policy naming one refuses before
-execution. For supported inputs, strict bwrap mounts selected runtime and
-writable roots rather than the host root; backend availability and actual
-launch are separate facts. No whole-conversation sandbox is claimed.
+nothing while reporting protection is worse than not running. A READ-only root
+reaches the launcher as `--ro-allow`, an explicit read bind: it widens what a
+command can see and never what it can write, and a read-only root that overlaps
+a writable one refuses (the writable bind would shadow it). For supported
+inputs, strict bwrap mounts selected runtime, readable and writable roots rather
+than the host root; backend availability and actual launch are separate facts.
+No whole-conversation sandbox is claimed.
 
-**The filesystem tools are still unconfined by this document.** read, grep,
-edit, write and their siblings act under the workspace set, not the policy, so
-a conversation with `enabled: true` does not get a confined `read` — the
-promise above is about `bash` alone. Naming that here is deliberate: the
-release notes must not say "sandboxed" about a conversation whose edit tool
-still reaches anything the workspace set allows. `enforced` stays false for
-whole-conversation policy; see docs/research/SANDBOX-NEXT-SLICE.md. `sandbox_inherit
+**The in-process file tools honor the same policy** (`sdk/niffler/fsgate.nim`,
+issue #91 item 3). `read`, `edit`, `write`, `replace_across`, `undo_last_edit`,
+`grep` and `files` declare `x-harness.sandbox`, so dispatch hands them the same
+`__sandbox` document the guard gets, and each one decides at the single place
+where it opens (or creates) a file:
+
+- **confined** — a path must resolve (symlinks followed) inside the policy's
+  `readRoots` for a read and `writeRoots` for a write; the two sets are never
+  conflated, so a read approval is not a write approval. `denyPatterns` hide an
+exact basename anywhere inside those roots, and operator masks
+(`NIF_BASH_SANDBOX_MASKS`) still apply.
+- **unreadable** — refuse everything. A tool that met "no policy" would take
+  its unrestricted path; an unreadable policy is therefore its own state, never
+  the absent one.
+- **unconfined** — a policy that is off, or a direct bus call with no
+  conversation. Behavior is byte-identical to before this seam existed.
+
+`grep`/`files` also refuse a search ROOT outside the roots (the walk itself
+reads files) and filter returned lines by the same decision, since a traversal
+rooted inside an approved tree can still descend into a path no argument names.
+A refusal is a normal tool error whose text names the policy
+(`[E_SANDBOX] … outside this conversation's sandbox …`) so the model reports a
+policy decision rather than retrying variants of the same path.
+
+**What is still not confined, stated rather than implied.** This is the tools'
+own reach, not a kernel boundary: a component that reads a file without asking
+is unaffected until it is updated, `git`/`lsp`/`repomap` and other readers keep
+their existing behavior, and nothing here contains a hostile same-user process.
+The check is canonical-path-then-open, so it is a boundary against mistakes and
+ordinary probing, not a race-proof one. Whole-conversation confinement is
+still not claimed: `enforced` stays false and `state` stays `configured`, with
+`seams` naming which halves currently act on the policy. `sandbox_inherit
 {parent, sessionId, workspace}` is the hidden birth-path call a component uses
 to snapshot a parent's policy into a child; it is not a model-reachable tool.
 

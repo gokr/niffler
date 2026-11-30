@@ -1,14 +1,17 @@
 # Sandbox next slice — durable policy, uniform transport, strict Linux bash
 
-Status: **stages A–C are implemented on `main` and covered by contracts; the
+Status: **stages A–D are implemented on `main` and covered by contracts; the
 milestone they belong to is closed.** A policy record, dispatch injection and
 strict Linux launcher exist and a real assembled harness proves them
 (`tests/t_sandbox_live.nim`: policy-free conversation unguarded → `session
 {sandbox}` → the same `bash` call confined under strict reach, the default
 `.env` denial masked, a host file outside the workspace unreadable, workspace
-writes still working, and a FRESH runner still confining). What remains open is
-filesystem-tool enforcement (item 3), network permission as its own policy,
-conditional grants, guarded background execution and Seatbelt on a real Mac.
+writes still working, and a FRESH runner still confining). Filesystem-tool
+enforcement (item 3) landed afterwards (`sdk/niffler/fsgate.nim`, contracts
+`tests/t_fsgate_unit.nim` and `tests/t_sandbox_fstools.nim`). What remains open
+is network permission as its own policy, conditional grants, guarded background
+execution, extending the declaration to the other readers (`git`, `lsp`,
+`repomap`, MCP servers, the builder) and Seatbelt on a real Mac.
 This
 decomposes [PLAN.md](../PLAN.md) pillar 3 items 1 → 2 → 4 into independently
 testable changes. [SANDBOX-CONVERSATION-POLICY.md](SANDBOX-CONVERSATION-POLICY.md)
@@ -81,16 +84,18 @@ Named so a later reader does not have to rediscover them:
   (a fence synced from both would grant write for a read approval). Component
   read acceptance comes from one workspace set derived from WRITE grants, so
   making `readRoots` mean something requires that plumbing to carry a
-  read/write distinction. That is stage B work, and it is still open: `bash`
-  refuses a policy naming a read-only root rather than pretending to honor it.
+  read/write distinction. RESOLVED: `sdk/niffler/fsgate.nim` carries that
+  distinction to the file tools, and the launcher has an explicit `--ro-allow`
+  read bind, so a read root is honored as a read and never becomes a write.
 - **`grants` stays opaque.** The codec round-trips it, nothing interprets it;
   the per-tool conditional-grant seam (stage D) is what will.
-- **Bash policy support: denies are enforced, read-only roots are not.** The
-  guard resolves exact-basename deny patterns to masks over the workspace and
+- **Bash policy support: denies and read-only roots are enforced.** The guard
+  resolves exact-basename deny patterns to masks over the workspace and
   writable roots, and refuses unsupported patterns (globs, paths) rather than
-  masking nothing. A read-only root still refuses before execution. Masking is a
-  check-then-mask walk, so a denied file created after it starts, or one merely
-  hard-linked elsewhere, is not covered by this slice.
+  masking nothing. A read-only root reaches the launcher as `--ro-allow`; one
+  that overlaps a writable root refuses, since the writable bind would shadow
+  it. Masking is a check-then-mask walk, so a denied file created after it
+  starts, or one merely hard-linked elsewhere, is not covered by this slice.
 
 ### Stage C — what a confined command can now reach
 

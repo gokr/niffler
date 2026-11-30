@@ -13,6 +13,14 @@
 import std/[json, os, strutils, tempfiles, times]
 import niffler/sdk
 import niffler/readscope
+import niffler/fsgate
+
+var gCallGate: FsGate
+  ## The filesystem reach for the call being served. The SDK pump is
+  ## single-threaded and serialized, so a per-call global is exactly as safe as
+  ## the `sessionContext` field the SDK sets for the same reason; the macro
+  ## form registers handlers that cannot see raw arguments, and the wrapper
+  ## below is the site that can.
 
 let comp = newComponent("grep", "0.1.0")
 
@@ -32,7 +40,8 @@ proc runRg(args: seq[string], timeoutMs: int,
     return
   runArgv("rg", args, timeoutMs, workingDir)
 
-proc finish(code: int, output: string, maxResults: int): JsonNode =
+proc finish(code: int, output: string, maxResults: int,
+            gate: FsGate): JsonNode =
   ## Shared result shape: rg exit code (0 matches / 1 none / 2 error / 124
   ## timeout / 127 missing binary) + line-capped, byte-capped output.
   ##
@@ -42,7 +51,14 @@ proc finish(code: int, output: string, maxResults: int): JsonNode =
   ## a traversal rooted there reaches masked files that no argument names.
   ## Filtering removes what would have been RETURNED, not what was read (see
   ## readscope's header for that honest limit).
+  ##
+  ## The conversation's filesystem reach is applied in the same place and for
+  ## the same reason: a search rooted at an approved tree can still descend
+  ## into a directory another root joins, and no argument names those files.
+  ## Masks first (an operator's global deny), then the policy's roots, so a
+  ## line survives only when both agree.
   var o = dropMaskedLines(output)
+  o = filterReachLines(gate, o)
   if code == 124:
     o = "[timed out]\n" & o
   if code == 1 and o.strip().len == 0:
@@ -58,6 +74,10 @@ proc finish(code: int, output: string, maxResults: int): JsonNode =
                 hint = "narrow pattern/path/glob for the missing part")}
 
 comp.tool(%*{"timeoutMs": 60000, "parallel": true,
+              # The conversation's filesystem reach: this tool declares it so
+              # core injects `__sandbox` (opt-in is data — a component that
+              # does not ask receives nothing and keeps its old reach).
+              "sandbox": true,
               # Read-only: grep never mutates a path, so it must take no
               # write claim. Without this the gate applied the WRITE default
               # and claimed the whole workspace, so a search refused every
@@ -107,11 +127,13 @@ comp.tool(%*{"timeoutMs": 60000, "parallel": true,
       args.add(if workingDir.len > 0: absolutePath(path) else: path)
     let (code, output) = runRg(args, max(1000, min(timeoutMs, 120_000)),
                                workingDir)
-    return finish(code, output, min(max(1, max_results), 10_000))
+    return finish(code, output, min(max(1, max_results), 10_000), gCallGate)
 
 comp.tool(%*{"timeoutMs": 60000, "onDemand": true,
               # Read-only, like grep: a listing must not hold a write claim.
               "effect": "read",
+              # Same filesystem reach as grep (see grep's declaration).
+              "sandbox": true,
               # §6.3 tier 2: a directory listing is re-obtainable.
               "derivable": true,
               "workspace": {"pathFields": ["path"],
@@ -142,7 +164,7 @@ comp.tool(%*{"timeoutMs": 60000, "onDemand": true,
                                workingDir)
     if code == 0 and output.strip().len == 0:
       return %*{"exit_code": 0, "text": "[no files]"}
-    return finish(code, output, min(max(1, max_results), 10_000))
+    return finish(code, output, min(max(1, max_results), 10_000), gCallGate)
 
 proc displayPaths(text, root: string, listing: bool): string =
   ## Rewrite only a real leading filename, never matched source/diagnostics.
@@ -179,10 +201,21 @@ proc displayPaths(text, root: string, listing: bool): string =
 # workspace context. Rendering is append-only result text, not prompt prefix.
 proc workspaceRenderer(handler: ToolHandler, listing: bool): ToolHandler =
   result = proc(c: Component, args: JsonNode): JsonNode =
+    # The filesystem reach for THIS call: computed from the private context the
+    # macro form cannot see, published to the handlers through gCallGate, and
+    # enforced on the search ROOT before anything is walked. Refusing the root
+    # matters because filtering the output would still have READ the files —
+    # this component has no mount namespace to hide them (see fsgate's header).
+    let gate = gateFromContext(args{"__sandbox"})
+    gCallGate = gate
+    let root = args{"path"}.getStr("")
+    if gate.isConfined and root.len > 0 and not gate.allowRead(root):
+      raise newException(ValueError, "[E_SANDBOX] " &
+        gate.readRefusal(root, root))
     result = handler(c, args)
-    let root = args{"__workspace"}{"root"}.getStr("")
-    if root.len > 0 and result{"exit_code"}.getInt(-1) == 0:
-      result["text"] = %displayPaths(result{"text"}.getStr(""), root, listing)
+    let wsRoot = args{"__workspace"}{"root"}.getStr("")
+    if wsRoot.len > 0 and result{"exit_code"}.getInt(-1) == 0:
+      result["text"] = %displayPaths(result{"text"}.getStr(""), wsRoot, listing)
 
 for tool in comp.tools.mitems:
   if tool.name in ["grep", "files"]:

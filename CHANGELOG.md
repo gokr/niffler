@@ -6,6 +6,34 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **A conversation's sandbox policy now governs the file tools, not just
+  `bash`** (issue #91 item 3). `read`, `edit`, `write`, `replace_across`,
+  `undo_last_edit`, `grep` and `files` declare `x-harness.sandbox`, so dispatch
+  hands them the same snapshot the shell guard gets, and each decides at the one
+  place where it opens or creates a file (`sdk/niffler/fsgate.nim`): a path must
+  resolve inside the policy's read roots to be read and its write roots to be
+  written (the two are never conflated), `denyPatterns` hide an exact basename
+  anywhere inside them, an unreadable policy refuses everything rather than
+  falling open, and a policy that is off — or a direct bus call with no
+  conversation — behaves exactly as before. `grep`/`files` additionally refuse a
+  search root outside the roots and filter returned lines, since a traversal can
+  reach files no argument names. Refusals read `[E_SANDBOX] …` and name the
+  policy, so the model reports a decision instead of retrying variants.
+- **A policy's read-only roots reach the shell guard.** `session {sandbox:
+  {addRead: [...]}}` used to make a guarded `bash` call REFUSE (the launcher had
+  no read-only vocabulary), so an approval meant to widen reads disabled the
+  tool. The launcher now takes `--ro-allow`, a read bind that never becomes a
+  writable one; a read-only root overlapping a writable root still refuses,
+  because the writable bind would shadow it.
+- **The sandbox readback names which halves enforce it.** `session` status keeps
+  `enforced: false` for the conversation as a whole and adds
+  `seams: {filesystem, shell}`, so a reader is not left concluding that reads are
+  unconfined when they are not. Other readers (`git`, `lsp`, `repomap`, MCP
+  servers, the builder) keep their existing reach until each declares the
+  extension; this is the tools' own reach, not a kernel boundary.
+
 ### Changed
 
 - **The required Nim version is now 2.4.2**, the toolchain this release's gate

@@ -78,8 +78,12 @@ proc guardCommand*(args: JsonNode, command: string,
   let policyAsked = geop != nil and geop.kind == JObject and
                     geop{"enabled"}.getBool(false)
   var denyPatterns: seq[string] = @[]
-  # Deny patterns are enforced as exact-path masks; read-only roots still have
-  # no launcher vocabulary, so those refuse rather than run wider than asked.
+  var readOnlyRoots: seq[string] = @[]
+  # Deny patterns are enforced as exact-path masks. Read-only roots reach the
+  # launcher as `--ro-allow` (a read bind, never a write one): before that
+  # vocabulary existed a policy naming a read root made this guard refuse the
+  # whole launch, so a human's `addRead` approval disabled `bash` instead of
+  # widening what a command can see.
   if policyAsked:
     if geop{"denyPatterns"} == nil or geop{"denyPatterns"}.kind != JArray:
       raise newException(ValueError, "sandbox deny patterns are unreadable")
@@ -91,14 +95,14 @@ proc guardCommand*(args: JsonNode, command: string,
         geop{"writeRoots"} == nil or geop{"writeRoots"}.kind != JArray:
       raise newException(ValueError, "sandbox roots are unreadable")
     for readRoot in geop{"readRoots"}:
+      if readRoot.kind != JString or not readRoot.getStr().isAbsolute():
+        raise newException(ValueError, "invalid sandbox read root")
       var writable = false
       for writeRoot in geop{"writeRoots"}:
-        if readRoot.kind == JString and writeRoot.kind == JString and
+        if writeRoot.kind == JString and writeRoot.getStr().isAbsolute() and
             normalizePath(readRoot.getStr()) == normalizePath(writeRoot.getStr()):
           writable = true
-      if not writable:
-        raise newException(ValueError,
-          "read-only sandbox roots are not supported by the bash guard")
+      if not writable: readOnlyRoots.add readRoot.getStr()
   let setting = getEnv("NIF_BASH_SANDBOX", "off")
   if setting == "off" and not policyAsked: return
   if setting != "off" and setting != "on":
@@ -165,6 +169,11 @@ proc guardCommand*(args: JsonNode, command: string,
       # and a path outside the policy must never arrive here at all.
       if p.len == 0 or not p.isAbsolute() or normalizePath(p) == wsNorm: continue
       argv.add @["--allow", p]
+  # Read approvals: a READ bind, never an --allow. Handing a read root to
+  # --allow would grant the write the human explicitly withheld — the same
+  # conflation the policy document refuses to make between its two root sets.
+  for p in readOnlyRoots:
+    argv.add @["--ro-allow", p]
   # Operator-owned exact paths, one per line. A missing configured secret
   # refuses rather than silently omitting protection. No filename heuristics.
   if policyAsked and denyPatterns.len > 0:

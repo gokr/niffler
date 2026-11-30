@@ -6660,9 +6660,22 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
     # forbids, and "availability is never enforcement" is the rule 0.6.0 opens
     # with.
     block:
-      var sandboxJson = encodeSandboxPolicy(entry.sandboxState)
+      # The EFFECTIVE policy, which is what the seams actually act on: a
+      # conversation's own workspace is always inside its own policy
+      # (`ensureWorkspace`), so a readback after a workspace move names the
+      # tree the tools will accept rather than only the persisted roots.
+      var effective = entry.sandboxState
+      if effective.enabled: effective.ensureWorkspace(entry.workspace)
+      var sandboxJson = encodeSandboxPolicy(effective)
       sandboxJson["enforced"] = %false
       sandboxJson["state"] = %"configured"
+      # Which halves act on it (issue #91 item 3): the in-process file tools
+      # and the policy-driven shell guard enforce; the rest of the component
+      # surface does not yet. `enforced` above stays the whole-conversation
+      # answer, which is still no.
+      sandboxJson["seams"] = %*{
+        "filesystem": (if effective.enabled: "enforced" else: "off"),
+        "shell": (if effective.enabled: "enforced" else: "off")}
       sandboxJson["rev"] = %ct.loadSandboxPolicy(sessionId, entry.workspace).rev
       status["sandbox"] = sandboxJson
     try:
