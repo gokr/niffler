@@ -23,6 +23,11 @@ type
     workspace*: string     ## the conversation workspace (writable)
     cwd*: string           ## working directory inside the workspace
     extraRoots*: seq[string] ## additional writable directories (operator config)
+    readOnlyRoots*: seq[string]
+      ## additional READ-only directories (a human's `session {sandbox
+      ## addRead}`). Before this vocabulary existed a policy naming one made the
+      ## guard refuse the whole launch, so an approval meant to widen READS
+      ## disabled `bash` entirely — the opposite of what the human asked for.
     masks*: seq[string]    ## paths made unreadable/unwritable (secrets)
     argv*: seq[string]     ## exact command, never a shell string
     envKeep*: seq[string]  ## environment allowlist (empty = launcher default)
@@ -105,6 +110,17 @@ proc validate*(req: LaunchRequest): string =
   for r in req.extraRoots:
     if r.len == 0 or not dirExists(r):
       return "granted root does not exist: " & (if r.len == 0: "(empty)" else: r)
+  for r in req.readOnlyRoots:
+    if r.len == 0 or not dirExists(r):
+      return "read-only root does not exist: " & (if r.len == 0: "(empty)" else: r)
+    # A read-only root nested INSIDE a writable one is shadowed by the write
+    # bind (bwrap mounts the read-only one first, then the writable parent), so
+    # the launch would run wider than the policy asked. Refusing beats silently
+    # granting a write the human withheld.
+    for w in @[req.workspace] & req.extraRoots:
+      if insideRoot(r, w) or insideRoot(w, r):
+        return "read-only root " & r &
+          " overlaps a writable root; approve it writable or drop it"
   if req.argv.len == 0:
     return "no command to run"
   for m in req.masks:

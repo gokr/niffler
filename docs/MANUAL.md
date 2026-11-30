@@ -1404,12 +1404,42 @@ namespace, so `bwrap` on `PATH` says nothing about whether it works — and the
 launcher writes per-launch status the tool can report. Availability is not
 attestation of enforcement for any particular launch.
 
-What it is not: a workspace-only filesystem view or a chroot. Arbitrary host
-**reads** remain possible except for paths you mask, and the command runs as you
-with your session's authority inside that view. A guarded `run_in_background`
-call is refused rather than run unguarded (process containment on the background
-path is not implemented), and the guard cannot be combined with the benchmark
-container map (`NIF_BASH_SANDBOX_MAP`). Seatbelt (macOS) is **not implemented**.
+What it is not: a workspace-only filesystem view or a chroot. Under `compat`
+arbitrary host **reads** remain possible except for paths you mask, and the
+command runs as you with your session's authority inside that view. A guarded
+`run_in_background` call is refused rather than run unguarded (process
+containment on the background path is not implemented), and the guard cannot be
+combined with the benchmark container map (`NIF_BASH_SANDBOX_MAP`). Seatbelt
+(macOS) is **not implemented**.
+
+### Conversation sandbox policy (`session {sandbox}`)
+
+Separately from the operator env guard, a HUMAN can enable a per-conversation
+policy (`session {sandbox: {enabled, addRead, addWrite, remove, expectRev}}`); a
+subagent inherits it at birth and can never widen or disable it. When it is
+enabled, TWO seams act on it:
+
+- **the shell guard** — any foreground `bash` call is launched through the
+  launcher with strict reach, the policy's write roots writable, its read-only
+  roots bound read-only (`--ro-allow`), and its deny basenames masked.
+- **the in-process file tools** — `read`, `edit`, `write`, `replace_across`,
+  `undo_last_edit`, `grep` and `files` declare `x-harness.sandbox` and decide
+  every open and create through one shared gate (`sdk/niffler/fsgate.nim`): a
+  path must resolve inside the read roots to be read and the write roots to be
+  written, an exact deny basename is hidden anywhere inside them, and an
+  unreadable policy refuses everything rather than falling open. `grep`/`files`
+  also refuse a search root outside the roots and filter returned lines, since a
+  traversal can reach files no argument names. A refusal arrives as a normal tool
+  error beginning `[E_SANDBOX]` that names the policy, so it is reported rather
+  than retried.
+
+Everything else keeps its existing reach: `git`, `lsp`, `repomap`, MCP servers
+and the builder are not yet governed by the policy, and no kernel boundary is
+claimed — this is the tools' own reach, checked on resolved paths before the
+open, so it is a boundary against mistakes and ordinary probing rather than a
+race-proof one. `session` status therefore still reports `enforced: false` for
+the conversation as a whole and names the enforcing halves in
+`seams {filesystem, shell}`.
 
 `bash_sandbox_status` (on demand, read-effect) reports whether the guard is
 configured, which backend the host can actually enforce and why, and repeats the

@@ -169,6 +169,12 @@ proc bwrapArgv(binPath: string, req: LaunchRequest): seq[string] =
   for r in req.extraRoots:
     result.add "--bind"; result.add r; result.add r
   result.add "--bind"; result.add req.workspace; result.add req.workspace
+  # Read-only grants are mounted AFTER the writable ones on purpose: bwrap
+  # applies mounts in order, so a later read-only bind can only ever narrow
+  # what an earlier one exposed. `validate` refuses an overlapping pair, so in
+  # practice these are disjoint trees — the ordering is the second guard.
+  for r in req.readOnlyRoots:
+    result.add "--ro-bind"; result.add r; result.add r
   for m in req.masks:
     # Bind /dev/null over the secret so it reads empty and cannot be written.
     result.add "--ro-bind"; result.add "/dev/null"; result.add m
@@ -378,8 +384,8 @@ proc runWithLandlock(req: LaunchRequest): int =
     return 125
 
 proc parseRequest(args: seq[string]): LaunchRequest =
-  ## `run --workspace DIR [--cwd DIR] [--allow DIR]... [--mask PATH]...
-  ##  -- CMD ARG...`
+  ## `run --workspace DIR [--cwd DIR] [--allow DIR]... [--ro-allow DIR]...
+  ##  [--mask PATH]... -- CMD ARG...`
   var i = 0
   while i < args.len:
     case args[i]
@@ -392,6 +398,9 @@ proc parseRequest(args: seq[string]): LaunchRequest =
     of "--allow":
       inc i
       if i < args.len: result.extraRoots.add canonicalExisting(args[i])
+    of "--ro-allow":
+      inc i
+      if i < args.len: result.readOnlyRoots.add canonicalExisting(args[i])
     of "--mask":
       inc i
       if i < args.len: result.masks.add canonicalMask(args[i])

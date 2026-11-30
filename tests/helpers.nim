@@ -290,6 +290,17 @@ proc startComponent*(bin: string, url: string, root = "",
   for k in ["NIF_OPENAI_API_KEY", "NIF_OPENAI_BASE_URL", "NIF_OPENAI_MODEL",
             "NIF_OPENAI_PROVIDER", "NIF_OPENAI_CONTEXT", "NIF_LLM_PROVIDERS"]:
     env[k] = ""
+  # Same hazard, session side: `bash` on a SESSION-DISPATCHED call injects
+  # NIF_SESSION_ID/NIF_MODEL/NIF_PROVIDER/NIF_REASONING_EFFORT from the runner's
+  # context, and a direct bus call must inject none of them (t_bash asserts
+  # exactly that). Running the suite from inside a harness session — a real
+  # case, since the agent's own bash calls carry these — put them in this
+  # process's environment, so the "direct call gets no ambient session" check
+  # read the harness's own values and failed on a correct component. Scrub
+  # before `extra`, like the credentials above.
+  for k in ["NIF_SESSION_ID", "NIF_MODEL", "NIF_PROVIDER",
+            "NIF_REASONING_EFFORT"]:
+    env[k] = ""
   # Same hazard, approval side: a resident instance (scripts/server.sh) exports
   # NIF_APPROVALS_DEFAULT=auto, and a harness-spawned shell inherits it. A test
   # that asserts the GATE refuses (t_core's "spawn denied without human",
