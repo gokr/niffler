@@ -87,6 +87,10 @@ comp.tool(%*{"timeoutMs": 60000, "parallel": true,
               # result is re-obtainable, so an old one may be elided when the
               # window is tight (docs/WIRE.md x-harness.derivable).
               "derivable": true,
+              # And issuing the same search twice changes nothing on disk, so a
+              # lost RESULT is safe to re-run — the only thing this declaration
+              # ever means (issue #143).
+              "replay": "safe",
               "workspace": {"pathFields": ["path"],
                            "defaultPathFields": ["path"]}}):
   proc grep(pattern: string, path: string = ".", glob: string = "",
@@ -136,6 +140,9 @@ comp.tool(%*{"timeoutMs": 60000, "onDemand": true,
               "sandbox": true,
               # §6.3 tier 2: a directory listing is re-obtainable.
               "derivable": true,
+              # Same as grep: a listing has no side effect, so issuing it twice
+              # is harmless (issue #143).
+              "replay": "safe",
               "workspace": {"pathFields": ["path"],
                            "defaultPathFields": ["path"]}}):
   proc files(path: string = ".", glob: string = "", hidden: bool = false,

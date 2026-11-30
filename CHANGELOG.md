@@ -33,6 +33,27 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unconfined when they are not. Other readers (`git`, `lsp`, `repomap`, MCP
   servers, the builder) keep their existing reach until each declares the
   extension; this is the tools' own reach, not a kernel boundary.
+- **A tool call is now durably recorded as ATTEMPTED** (issue #143), which makes
+  a crashed turn's transcript truthful instead of merely valid. The runner
+  writes one `toolintent` record per dispatched call immediately before the
+  request is published and deletes it when the result lands, so a conversation
+  resumed after a runner died mid-dispatch can distinguish the two cases it
+  previously had to blur: the call ran and only its result was lost, or it never
+  started. The load-time tool-pair repair reads those records and says so (`THIS
+  CALL WAS DISPATCHED and may already have taken effect`) instead of warning
+  generically — and stays honest in the other direction: an absent record means
+  *no evidence survived*, because that write is best-effort and a store that
+  refused it must never fail a working turn, so absence is reported as "most
+  likely never started", never as proof. `context_status` reports surviving
+  records as `dispatchIntents`.
+- **`x-harness.replay` declares whether a call may be issued twice.** `"safe"`
+  is the only value that means anything (absent, unknown, or an unregistered
+  tool is `never`). It answers a question `effect` and `derivable` deliberately
+  do not: *after a crash, may the model re-issue this call?* The synthesized
+  result for a lost call reports that tool's own answer, so a lost `read` is
+  described as harmless to repeat while a lost `edit` or `plugin_install` is
+  not. `read`, `grep`, `files` and core's read-only tools declare it; every
+  mutation is left undeclared, which is the pessimistic default.
 
 ### Changed
 
