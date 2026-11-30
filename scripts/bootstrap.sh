@@ -132,6 +132,7 @@ if [ "$DRY_RUN" = 0 ] && [ -z "${NIF_ASSUME_YES:-}" ]; then
 fi
 
 REPO_URL="https://github.com/gokr/niffler.git"
+FRESH_CLONE=0
 
 # Step 1 — consent to the location first (zero side effects before it), then
 # make sure git + make exist on a pristine machine, then find or make the clone.
@@ -284,6 +285,7 @@ else
       fi
     fi
   else
+    FRESH_CLONE=1
     if [ "$REF" = "main" ]; then
       info "cloning $REPO_URL (latest development)"
       run git clone "$REPO_URL" "$ROOT"
@@ -344,6 +346,23 @@ fi
 # Step 5 — PATH entries + the terminal client wrapper.
 say "step 5/5 — installing PATH entries and the TUI without rebuilding"
 # Use the checked-out install script (also present on existing release tags).
+# A new checkout needs consent before its optional components can start.
+# Leave adopted homes and explicit trust settings to the harness.
+if [ "$FRESH_CLONE" = 1 ] && [ -z "${NIF_TRUST+x}" ]; then
+  if [ "$DRY_RUN" = 1 ]; then
+    info "would ask whether to trust the fresh checkout for the install boot"
+  elif hasTty; then
+    printf 'niffler-bootstrap: Trust the fresh checkout at %s to run its components for installation? [y/N] ' "$ROOT"
+    answer=""
+    read -r answer </dev/tty 2>/dev/null || answer=""
+    case "$answer" in
+      [Yy]|[Yy][Ee][Ss]) export NIF_TRUST=always ;;
+      *) die "TUI installation skipped; review the checkout before trusting and retrying" ;;
+    esac
+  else
+    die "TUI installation needs a trust decision for $ROOT; review it, then retry with NIF_TRUST=always if you trust it"
+  fi
+fi
 run env WITH_TUI=1 bash scripts/install.sh
 
 # Optional extras — genuinely optional add-ons, offered one by one and

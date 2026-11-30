@@ -165,6 +165,16 @@ exit "${SERVER_TEST_FAIL:-0}"
     "would run: make build" notin desktop.output and
     "would run: make install-tui" notin desktop.output and
     "would run: env WITH_TUI=1 bash scripts/install.sh" in desktop.output, desktop.output)
+  let freshPlan = "cd " & quoteShell(repo) & " && bash scripts/bootstrap.sh --dry-run " &
+    quoteShell(root / "fresh-checkout")
+  let freshBootstrap = execCmdEx("env -u NIF_TRUST bash -c " & quoteShell(freshPlan))
+  check("fresh bootstrap asks before trusting its checkout",
+    freshBootstrap.exitCode == 0 and "would ask whether to trust the fresh checkout" in freshBootstrap.output and
+    "would ask whether to trust the fresh checkout" notin desktop.output, freshBootstrap.output)
+  let denied = execCmdEx("env NIF_TRUST=never bash -c " & quoteShell(freshPlan))
+  check("fresh bootstrap respects explicit trust settings",
+    denied.exitCode == 0 and "would ask whether to trust the fresh checkout" notin denied.output,
+    denied.output)
   let setup = execCmdEx("cd " & quoteShell(repo) & " && make -n setup")
   # Anchor on the loop's TARGET LIST, not a raw substring: the prerequisite
   # recipes make -n echoes also mention their own targets, and the list gained
