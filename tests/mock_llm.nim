@@ -354,14 +354,25 @@ proc(c: Component, args: JsonNode): JsonNode =
     # first covered user entry: on generation 1 that is the objective; on a
     # later generation it is the rendered previous checkpoint, proving the
     # new checkpoint actually absorbed (rather than stacked beside) it.
-    var seed = "Compacted conversation"
+    # An AUTHORITATIVE objective supplied outside the covered span (issue #52)
+    # is copied verbatim, exactly as the instruction in front of it says. A real
+    # summarizer is told to do this, so the fixture obeying it is what keeps the
+    # contract honest: a checkpoint's `objective` comes from the record, never
+    # from a reading of the messages it summarized.
+    var authoritative = ""
+    var seed = ""
     if messages != nil and messages.kind == JArray:
       for i in 0 ..< max(messages.len - 1, 0):
         let m = messages[i]
         let body = m{"content"}.getStr("")
-        if m{"role"}.getStr("") == "user" and body.len > 0:
+        if body.contains("[CONVERSATION OBJECTIVE — AUTHORITATIVE"):
+          let cut = body.find("\n\n")
+          if cut >= 0: authoritative = body[cut + 2 .. ^1].strip()
+          continue
+        if seed.len == 0 and m{"role"}.getStr("") == "user" and
+            body.len > 0 and not body.contains("[COMPACTION"):
           seed = body
-          break
+    if seed.len == 0: seed = "Compacted conversation"
     if seed.len > 3500: seed = seed[0 ..< 3500]
     let excerpt = if seed.len > 240: seed[0 ..< 240] else: seed
     if mockCompactionLength:
@@ -370,7 +381,7 @@ proc(c: Component, args: JsonNode): JsonNode =
         "usage": {"prompt_tokens": est, "completion_tokens": 128,
                   "total_tokens": est + 128}}
     let checkpoint = %*{
-      "objective": seed,
+      "objective": (if authoritative.len > 0: authoritative else: seed),
       "constraints": ["Keep canonical history unchanged"],
       "decisions": ["Install only a runner-validated checkpoint"],
       "completedWork": [excerpt],

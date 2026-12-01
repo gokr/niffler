@@ -63,7 +63,14 @@ discard comp.tool("fixture_compaction_propose", schema,
       "snapshotDigest": snapshot{"digest"}.getStr(""),
       "cutBefore": cut{"cutBefore"}, "covered": cut{"covered"},
       "checkpoint": {
-        "objective": "fixture-compactor-installed",
+        # When the runner supplies an authoritative objective (issue #52), a
+        # compactor that obeys its contract copies it verbatim. The fallback
+        # keeps every pre-existing contract test byte-identical — no test in
+        # the suite sends `goal` unless it means to.
+        "objective": (if args{"goal"}{"text"}.getStr("").len > 0:
+                        args{"goal"}{"text"}.getStr("")
+                      else:
+                        "fixture-compactor-installed"),
         "constraints": ["canonical history remains immutable"],
         "decisions": ["runner owns validation and commit"],
         "completedWork": [completed],
