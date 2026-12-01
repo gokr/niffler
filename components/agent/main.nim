@@ -418,69 +418,58 @@ type TurnBlock = tuple[start, stop: int]
   ## dangling user message) never closes — the in-flight turn is excluded,
   ## so the child never resumes with a dangling tool_call_id.
 
-proc balancedPrefixLen(msgs: seq[StoreItem]): int =
-  ## The length of the longest TRANSCRIPT PREFIX that replays as a valid
-  ## provider message list: every assistant tool_calls is answered by its
-  ## tool records before anything else, and no tool record is orphaned.
-  ## The seed is contiguous-from-0 (DSH-STEAL §3), so the FIRST invalid
-  ## record ends the forkable range — a crash left a dangling turn in the
-  ## middle, everything after it is unreachable without copying the
-  ## dangling tool_calls. summary/error records are not replayed
-  ## (loadStoredMessagesEx skips error; summaries are derivations) and are
-  ## neutral to validity.
-  result = 0
-  var pending = 0   # unanswered tool_calls in the open provider prefix
-  for i, item in msgs:
-    let role = item.value{"role"}.getStr("")
-    case role
-    of "assistant":
-      let tc = item.value{"tool_calls"}
-      if tc != nil and tc.kind == JArray and tc.len > 0:
-        inc pending, tc.len
-      elif pending > 0:
-        return i          # a closing assistant over unanswered tool_calls
-    of "tool":
-      if pending == 0:
-        return i          # orphaned tool record — prefix ends before it
-      dec pending
-    of "user":
-      if pending > 0:
-        return i          # unanswered tool_calls before the next turn
-    else:
-      discard             # summary/error: not replayed, validity-neutral
-    result = i + 1
-  # a prefix that ends with unanswered tool_calls is itself unbalanced —
-  # the dangling assistant must not be copied
-  if pending > 0:
-    var last = result
-    for i in countdown(msgs.len - 1, 0):
-      if msgs[i].value{"role"}.getStr("") == "assistant":
-        last = i
-        break
-    return last
-
 proc forkBlocks(msgs: seq[StoreItem]): seq[TurnBlock] =
-  ## Completed-turn blocks within the BALANCED prefix (a steer folds extra
-  ## user messages into the open block; the block closes only on an
-  ## assistant message with no tool_calls).
-  let limit = balancedPrefixLen(msgs)
+  ## Copy only replayable completed blocks. An interrupted block does not
+  ## hide later turns; resynchronize at a user record without inventing a
+  ## result for the lost call. User records may lack a turnId; a steer with
+  ## no outstanding calls stays in the open block.
   var cur = -1
-  for i in 0 ..< limit:
-    let role = msgs[i].value{"role"}.getStr("")
+  var turnId = ""
+  var pending = initHashSet[string]()
+  for i, item in msgs:
+    let msg = item.value
+    let role = msg{"role"}.getStr("")
+    if role == "summary": continue
+    let id = msg{"turnId"}.getStr("")
+    if role == "error" or
+        (id.len > 0 and turnId.len > 0 and id != turnId) or
+        (role == "user" and pending.len > 0):
+      cur = -1
+      turnId = ""
+      pending.clear()
+    if role == "user" and cur < 0: cur = i
+    if cur < 0: continue
+    if id.len > 0: turnId = id
     case role
-    of "user":
-      if cur < 0: cur = i
     of "assistant":
-      let tc = msgs[i].value{"tool_calls"}
-      if (tc == nil or tc.kind != JArray or tc.len == 0) and cur >= 0:
+      let tc = msg{"tool_calls"}
+      if pending.len > 0:
+        cur = -1
+      elif tc == nil or tc.kind == JNull or (tc.kind == JArray and tc.len == 0):
         result.add((cur, i + 1))
         cur = -1
-    else:
-      discard  # tool/summary/error records belong to the open block
+      elif tc.kind == JArray:
+        for call in tc:
+          let callId = call{"id"}.getStr("")
+          if callId.len == 0 or callId in pending:
+            cur = -1
+            break
+          pending.incl(callId)
+      else:
+        cur = -1
+    of "tool":
+      let callId = msg{"tool_call_id"}.getStr("")
+      if callId notin pending: cur = -1
+      else: pending.excl(callId)
+    of "user": discard
+    else: cur = -1
+    if cur < 0:
+      turnId = ""
+      pending.clear()
 
 proc forkHistory(parent, child: string; mode: string, lastK,
                  maxChars: int): tuple[ok: bool, error: string,
-                                       copied: int, uptoId: string] =
+                                       copied: int, uptoId: string, skipped: int] =
   ## Copy the caller's completed turns into the child's message log, under
   ## dense child-side ids, so its first request replays the inherited
   ## history plus the new task. OWNERSHIP EXCEPTION, deliberate and
@@ -494,11 +483,11 @@ proc forkHistory(parent, child: string; mode: string, lastK,
     msgs = comp.storeListAll("message", parent & ":")
   except CatchableError as e:
     return (false, "cannot read this conversation's history (store " &
-                   "unreachable): " & e.msg, 0, "")
+                   "unreachable): " & e.msg, 0, "", 0)
   let blocks = forkBlocks(msgs)
   if blocks.len == 0:
     return (false, "nothing to fork: this conversation has no completed " &
-                   "turn yet", 0, "")
+                   "turn yet", 0, "", 0)
   # Select blocks per the budget. The cut ALWAYS lands on block boundaries —
   # never mid-tool-round — and a selection that drops everything fails
   # closed rather than minting an empty child.
@@ -520,10 +509,10 @@ proc forkHistory(parent, child: string; mode: string, lastK,
     # blocks[i+1 .. ^1] fit; if even the last block did not, nothing fits
     if i + 1 > blocks.len - 1:
       return (false, "fork.maxChars " & $maxChars & " is smaller than the " &
-                     "last completed turn — nothing fits", 0, "")
+                     "last completed turn — nothing fits", 0, "", 0)
     keep = blocks[i + 1 .. ^1]
   else:
-    return (false, "unknown fork mode", 0, "")
+    return (false, "unknown fork mode", 0, "", 0)
   # Write the selected records under the child id. Per-message `usage` is
   # dropped (the child's token accounting is its own; copying the parent's
   # meters would lie twice), `summary`/`error` roles are skipped (a summary
@@ -533,7 +522,15 @@ proc forkHistory(parent, child: string; mode: string, lastK,
   # the replay is byte-faithful where it matters.
   var seqNo = 0
   var upto = ""
+  var skipped = 0
+  var next = if mode == "all": 0 else: keep[0].start
   for b in keep:
+    # Count gaps within the requested history, not the live tail or
+    # earlier history deliberately excluded by lastK/maxChars.
+    for j in next ..< b.start:
+      if msgs[j].value{"role"}.getStr("") notin ["summary", "error"]:
+        inc skipped
+    next = b.stop
     for j in b.start ..< b.stop:
       let src = msgs[j].value
       let role = src{"role"}.getStr("")
@@ -550,12 +547,12 @@ proc forkHistory(parent, child: string; mode: string, lastK,
                               rec, timeoutMs = 10_000)
       except CatchableError as e:
         return (false, "cannot seed the child's history (store " &
-                       "unreachable): " & e.msg, 0, "")
+                       "unreachable): " & e.msg, 0, "", 0)
       upto = msgs[j].id
   if seqNo == 0:
     return (false, "nothing to fork: the selection excluded every record",
-            0, "")
-  return (true, "", seqNo, upto)
+            0, "", 0)
+  return (true, "", seqNo, upto, skipped)
 
 proc agentMaxDepth(): int =
   ## The component-side mirror of core's NIF_AGENT_MAX_DEPTH (default 1).
@@ -674,13 +671,15 @@ proc prepareChild(parentSession, task, model: string;
   # supported order.
   var forkCopied = 0
   var forkUpto = ""
+  var forkSkipped = 0
   if forkMode.len > 0:
-    let (ok, err, copied, upto) = forkHistory(parentSession, child,
+    let (ok, err, copied, upto, skipped) = forkHistory(parentSession, child,
                                               forkMode, forkK, forkChars)
     if not ok:
       return (false, err, "", "", 0, "")
     forkCopied = copied
     forkUpto = upto
+    forkSkipped = skipped
   # prepare the runner directly (core's session tool would stash mid-turn)
   var prep: JsonNode
   try:
@@ -697,7 +696,7 @@ proc prepareChild(parentSession, task, model: string;
   if supervised: meta["parent"] = %parentSession
   if forkCopied > 0:
     meta["fork"] = %*{"source": parentSession, "uptoId": forkUpto,
-                      "copied": forkCopied}
+                      "copied": forkCopied, "skipped": forkSkipped}
     # Provenance grants NO supervision authority. A supervised fork carries
     # both edges; a human's peer fork carries origin only. Never rewrite it.
     let tree = checkoutShape(workspace)
@@ -2067,8 +2066,9 @@ discard comp.tool("agent_fork", peerForkSchema,
       let pinned = c.request("core", "session", selection, 60_000)
       if pinned{"error"} != nil: return errResult($pinned{"error"})
     except CatchableError as e: return errResult(e.msg)
+    let meta = c.storeGet("sessionmeta", prep.child).value
     return okResult(%*{"sessionId": prep.child, "cwd": cwd,
-      "origin": c.storeGet("sessionmeta", prep.child).value{"origin"},
+      "origin": meta{"origin"}, "fork": meta{"fork"},
       "checkpointCopied": false,
       "detail": "Completed raw history copied; compaction checkpoints are not copied."}))
 

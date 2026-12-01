@@ -155,8 +155,27 @@ exit "${SERVER_TEST_FAIL:-0}"
   putEnv("SERVER_TEST_LINGER", "yes")
   let bootstrap = execCmdEx("cd " & quoteShell(repo) & " && bash scripts/bootstrap.sh --server --dry-run")
   check("server bootstrap adopts worktree", bootstrap.exitCode == 0 and "adopting this checkout" in bootstrap.output)
-  check("server bootstrap omits TUI and extras", "would run: make install-tui" notin bootstrap.output and "would ask about optional" notin bootstrap.output)
-  let setup = execCmdEx("cd " & quoteShell(repo) & " && make -n setup NIF_SERVER=1")
+  check("server bootstrap omits TUI and extras",
+    "would run: env WITH_TUI=1 bash scripts/install.sh" notin bootstrap.output and
+    "would run: make install-tui" notin bootstrap.output and
+    "would ask about optional" notin bootstrap.output, bootstrap.output)
+  let desktop = execCmdEx("cd " & quoteShell(repo) & " && bash scripts/bootstrap.sh --dry-run")
+  check("desktop bootstrap builds once then installs the TUI and wrappers",
+    desktop.exitCode == 0 and desktop.output.count("would run: make release") == 1 and
+    "would run: make build" notin desktop.output and
+    "would run: make install-tui" notin desktop.output and
+    "would run: env WITH_TUI=1 bash scripts/install.sh" in desktop.output, desktop.output)
+  let freshPlan = "cd " & quoteShell(repo) & " && bash scripts/bootstrap.sh --dry-run " &
+    quoteShell(root / "fresh-checkout")
+  let freshBootstrap = execCmdEx("env -u NIF_TRUST bash -c " & quoteShell(freshPlan))
+  check("fresh bootstrap asks before trusting its checkout",
+    freshBootstrap.exitCode == 0 and "would ask whether to trust the fresh checkout" in freshBootstrap.output and
+    "would ask whether to trust the fresh checkout" notin desktop.output, freshBootstrap.output)
+  let denied = execCmdEx("env NIF_TRUST=never bash -c " & quoteShell(freshPlan))
+  check("fresh bootstrap respects explicit trust settings",
+    denied.exitCode == 0 and "would ask whether to trust the fresh checkout" notin denied.output,
+    denied.output)
+  let setup = execCmdEx("cd " & quoteShell(repo) & " && make -n setup")
   # Anchor on the loop's TARGET LIST, not a raw substring: the prerequisite
   # recipes make -n echoes also mention their own targets, and the list gained
   # install-tools-rg (ripgrep, a test prerequisite) after this check was
@@ -164,7 +183,7 @@ exit "${SERVER_TEST_FAIL:-0}"
   var setupTargets = ""
   if setup.exitCode == 0:
     setupTargets = setup.output.split("for target in")[^1].split("; do")[0]
-  check("server setup omits optional Node", setup.exitCode == 0 and
+  check("default setup omits optional Node", setup.exitCode == 0 and
     "install-go" in setupTargets and "install-node" notin setupTargets,
     setup.output)
   # Explicit remote client options must never start a local core, even when

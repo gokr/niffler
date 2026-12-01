@@ -89,6 +89,13 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Switching between debug and optimized builds no longer wipes installed
+  plugin binaries. `make clean` preserves them too. Bootstrap builds once
+  before installing the TUI and wrappers, and `make setup` leaves optional
+  Node installation to `make install-node` or bootstrap’s opt-in prompt.
+- Worktree and subagent forks retain completed turns after an interrupted
+  tool call instead of silently stopping at the old turn. Peer fork receipts
+  report skipped records; the original transcript is unchanged.
 - **The bench rig can start a fresh harness again.** A never-run
   `niffler-root` has no store and no logs, so the boot trust gate correctly
   started only the bootstrap set and every cell died at readiness with

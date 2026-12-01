@@ -277,8 +277,9 @@ working in every language.
   one-time copy performed before the child's runner exists, so there is no
   concurrent writer for that session id and no lost-update window. The copy
   site states the exception in a comment. Everything else about the fork is
-  append-only and derived: provenance (`sessionmeta.fork`), the balanced
-  contiguous-from-0 cut, no usage/summary/error/toolset carry-over.
+  append-only and derived: provenance (`sessionmeta.fork`), replayable
+  completed turns even after an interrupted turn, no usage/summary/error/
+  toolset carry-over.
 
 ## Commands
 

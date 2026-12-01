@@ -10,7 +10,7 @@ component, speaking JSON envelopes over NATS. This skill covers operating and
 debugging that machinery; `niffler-tools` is the which-tool-for-the-job map
 and `niffler-fabric` is how to program tools. The repo snapshot is the source
 of truth for code; `var/` also holds durable store and benchmark data.
-`make clean` removes only `var/bin/`, `var/nimcache/` and `nimcache/`;
+`make clean` removes Make-owned binaries and compiler caches, not plugin binaries;
 never delete `var/` wholesale. Use `make help`, `make help-tests` and
 `make help-advanced` for grouped commands; `make stop` is checkout-scoped,
 while `make stop-all` (legacy `down`) is global.
