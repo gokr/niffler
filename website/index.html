@@ -323,7 +323,7 @@
         <ul class="features">
           <li><strong data-i18n="ed.steer.h">Steering</strong><span data-i18n="ed.steer.p">course-correct mid-turn without cancelling the work in flight</span></li>
           <li><strong data-i18n="ed.recall.h">Full recall</strong><span data-i18n="ed.recall.p">trimmed or compacted-away messages stay searchable through <code>context_recall</code></span></li>
-          <li><strong data-i18n="ed.resume.h">Durable resume</strong><span data-i18n="ed.resume.p">canonical append-only history in the store — restart mid-task and continue, attachments included</span></li>
+          <li><strong data-i18n="ed.resume.h">Durable resume</strong><span data-i18n="ed.resume.p">canonical append-only history in the store — restart mid-task and continue, attachments included; a call cut off mid-dispatch is recorded as attempted, so a resumed turn knows what may already have run and whether re-issuing it is safe</span></li>
           <li><strong data-i18n="ed.controls.h">Per-conversation controls</strong><span data-i18n="ed.controls.p">tool allowlists, budgets, workspace pin plus human-granted extra roots, provider/model/effort pins</span></li>
           <li><strong data-i18n="ed.introspect.h">Introspection</strong><span data-i18n="ed.introspect.p"><code>/export</code> the exact provider request, <code>prompt_preview</code>, <code>context_status</code> for context health and loss attribution, per-role counts, <code>/compact</code> now — <code>--log=debug</code> logs per-model-call timing to <code>var/logs</code></span></li>
           <li><strong data-i18n="ed.slash.h">Slash commands</strong><span data-i18n="ed.slash.p">built in — plus ones contributed by installed plugins and MCP servers</span></li>
