@@ -6,6 +6,55 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **A conversation's sandbox policy now governs the file tools, not just
+  `bash`** (issue #91 item 3). `read`, `edit`, `write`, `replace_across`,
+  `undo_last_edit`, `grep` and `files` declare `x-harness.sandbox`, so dispatch
+  hands them the same snapshot the shell guard gets, and each decides at the one
+  place where it opens or creates a file (`sdk/niffler/fsgate.nim`): a path must
+  resolve inside the policy's read roots to be read and its write roots to be
+  written (the two are never conflated), `denyPatterns` hide an exact basename
+  anywhere inside them, an unreadable policy refuses everything rather than
+  falling open, and a policy that is off — or a direct bus call with no
+  conversation — behaves exactly as before. `grep`/`files` additionally refuse a
+  search root outside the roots and filter returned lines, since a traversal can
+  reach files no argument names. Refusals read `[E_SANDBOX] …` and name the
+  policy, so the model reports a decision instead of retrying variants.
+- **A policy's read-only roots reach the shell guard.** `session {sandbox:
+  {addRead: [...]}}` used to make a guarded `bash` call REFUSE (the launcher had
+  no read-only vocabulary), so an approval meant to widen reads disabled the
+  tool. The launcher now takes `--ro-allow`, a read bind that never becomes a
+  writable one; a read-only root overlapping a writable root still refuses,
+  because the writable bind would shadow it.
+- **The sandbox readback names which halves enforce it.** `session` status keeps
+  `enforced: false` for the conversation as a whole and adds
+  `seams: {filesystem, shell}`, so a reader is not left concluding that reads are
+  unconfined when they are not. Other readers (`git`, `lsp`, `repomap`, MCP
+  servers, the builder) keep their existing reach until each declares the
+  extension; this is the tools' own reach, not a kernel boundary.
+- **A tool call is now durably recorded as ATTEMPTED** (issue #143), which makes
+  a crashed turn's transcript truthful instead of merely valid. The runner
+  writes one `toolintent` record per dispatched call immediately before the
+  request is published and deletes it when the result lands, so a conversation
+  resumed after a runner died mid-dispatch can distinguish the two cases it
+  previously had to blur: the call ran and only its result was lost, or it never
+  started. The load-time tool-pair repair reads those records and says so (`THIS
+  CALL WAS DISPATCHED and may already have taken effect`) instead of warning
+  generically — and stays honest in the other direction: an absent record means
+  *no evidence survived*, because that write is best-effort and a store that
+  refused it must never fail a working turn, so absence is reported as "most
+  likely never started", never as proof. `context_status` reports surviving
+  records as `dispatchIntents`.
+- **`x-harness.replay` declares whether a call may be issued twice.** `"safe"`
+  is the only value that means anything (absent, unknown, or an unregistered
+  tool is `never`). It answers a question `effect` and `derivable` deliberately
+  do not: *after a crash, may the model re-issue this call?* The synthesized
+  result for a lost call reports that tool's own answer, so a lost `read` is
+  described as harmless to repeat while a lost `edit` or `plugin_install` is
+  not. `read`, `grep`, `files` and core's read-only tools declare it; every
+  mutation is left undeclared, which is the pessimistic default.
+
 ### Changed
 
 - **The required Nim version is now 2.4.2**, the toolchain this release's gate
@@ -40,6 +89,13 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Switching between debug and optimized builds no longer wipes installed
+  plugin binaries. `make clean` preserves them too. Bootstrap builds once
+  before installing the TUI and wrappers, and `make setup` leaves optional
+  Node installation to `make install-node` or bootstrap’s opt-in prompt.
+- Worktree and subagent forks retain completed turns after an interrupted
+  tool call instead of silently stopping at the old turn. Peer fork receipts
+  report skipped records; the original transcript is unchanged.
 - **The bench rig can start a fresh harness again.** A never-run
   `niffler-root` has no store and no logs, so the boot trust gate correctly
   started only the bootstrap set and every cell died at readiness with

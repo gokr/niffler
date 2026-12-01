@@ -946,20 +946,44 @@ proc reindexNodes(p: var Persister) =
   for i in 0 ..< p.nodes.len:
     p.nodes[i].projectionIndex = i
 
-proc lostToolResultText(name: string): string =
+proc lostToolResultText(name: string; intent: JsonNode = nil): string =
   ## The body of a synthesized tool result (healToolPairing): the harness
   ## cannot recover the bytes, and it also cannot know whether the call ran.
   ## It therefore reports an UNKNOWN OUTCOME, never "re-run it" — the dispatch
   ## may already have landed an edit, started a job or installed a plugin, so
   ## inviting a retry invited double effects (issue #143).
-  "ERROR: no result was recorded for this tool call (" & name &
-    ") — the call was in flight when its runner died, or its result never " &
-    "reached the store. Its OUTCOME IS UNKNOWN: the work may have taken " &
-    "effect. Check the workspace/receipts before repeating it, and prefer " &
-    "re-issuing a read over re-running a write."
+  ##
+  ## What it CAN add once a dispatch record exists (kind `toolintent`) is
+  ## whether THAT call was issued, and what the tool declares about being
+  ## issued twice. The asymmetry is deliberate and load-bearing:
+  ##
+  ## - a RECORD PRESENT is definitive: it is written before the request is
+  ##   published, so its existence proves the call was dispatched.
+  ## - a RECORD ABSENT is NOT proof of the opposite. That write is best-effort
+  ##   (a store that refused it must not fail a turn), so absence means "no
+  ##   evidence survived", never "it certainly did not run".
+  result = "ERROR: no result was recorded for this tool call (" & name & ")"
+  if intent != nil and intent.kind == JObject:
+    result.add " — THIS CALL WAS DISPATCHED and may already have taken " &
+      "effect: its dispatch record survived, but its result never reached " &
+      "the store. Its OUTCOME IS UNKNOWN — check the workspace/receipts " &
+      "before repeating it."
+    if intent{"replay"}.getStr("never") == "safe":
+      result.add " This tool declares replay safety (x-harness.replay: safe), " &
+        "so issuing it again is expected to be harmless."
+    else:
+      result.add " This tool declares NO replay safety, so re-running it may " &
+        "repeat work it already did; prefer re-issuing a read to see what " &
+        "landed."
+    return
+  result.add " — no dispatch record survived either, so the call most " &
+    "likely never started (a refused evidence write cannot be ruled out, so " &
+    "this is not proof). Its OUTCOME IS UNKNOWN: check the " &
+    "workspace/receipts before repeating it, and prefer re-issuing a read " &
+    "over re-running a write."
 
 proc healToolPairing*(convId: string, messages: var seq[JsonNode],
-                      nodes: var seq[CtxNode]):
+                      nodes: var seq[CtxNode], intents: JsonNode = nil):
     tuple[added, dropped: int, entries: JsonNode] =
   ## Make the rebuilt projection provider-VALID without rewriting history.
   ##
@@ -986,6 +1010,12 @@ proc healToolPairing*(convId: string, messages: var seq[JsonNode],
   ## lockstep. `entries` names every repair, for the durable ledger
   ## (recordToolPairRepair) — the rule stays derivable, the FACT of the loss
   ## does not have to be re-derived by every reader that wants to show it.
+  ##
+  ## `intents` is the conversation's surviving `toolintent` records (issue
+  ## #143), keyed by call id. They let a synthesized result say which calls
+  ## were actually DISPATCHED instead of warning generically — the difference
+  ## between "this may already have run" and "this most likely never started".
+  ## Their absence changes only the wording, never the shape of the repair.
   result = (added: 0, dropped: 0, entries: newJArray())
   var outMsgs: seq[JsonNode] = @[]
   var outNodes: seq[CtxNode] = @[]
@@ -1040,8 +1070,9 @@ proc healToolPairing*(convId: string, messages: var seq[JsonNode],
       inc i
     for p in pending:
       if answered.contains(p.id): continue
+      let intent = if intents == nil: nil else: intents{p.id}
       outMsgs.add(%*{"role": "tool", "tool_call_id": p.id, "name": p.name,
-                     "content": lostToolResultText(p.name)})
+                     "content": lostToolResultText(p.name, intent)})
       # A notice node: the entry stands for history the projection cannot
       # show, it is not canonical, and compaction may cover it like any other
       # synthetic node (§4.2). The id derives from the call id, so a resumed
@@ -1049,9 +1080,14 @@ proc healToolPairing*(convId: string, messages: var seq[JsonNode],
       let nodeId = convId & "#heal-" & p.id
       outNodes.add(CtxNode(source: nsNotice, id: nodeId,
                            projectionIndex: outMsgs.high))
-      result.entries.add(%*{"key": "synthesized:" & p.id,
+      var entry = %*{"key": "synthesized:" & p.id,
         "action": "synthesized", "callId": p.id, "name": p.name,
-        "assistant": assistantId, "node": nodeId, "at": epochTime()})
+        "assistant": assistantId, "node": nodeId, "at": epochTime()}
+      if intent != nil and intent.kind == JObject:
+        # Evidence, not inference: this call provably left the harness.
+        entry["dispatched"] = %true
+        entry["replay"] = intent{"replay"}
+      result.entries.add(entry)
       inc result.added
   if result.added == 0 and result.dropped == 0:
     result.entries = newJArray()
@@ -2953,6 +2989,12 @@ proc commitToolItem(ct: CoreTools, p: var Persister,
   ctxAppend(p, messages, toolMsg,
     %*{"turnId": turnId, "startedAt": toolStartedAt,
        "durationMs": toolDurationMs})
+  # The call's fate is settled the moment its canonical result lands (issue
+  # #143): delete the in-flight dispatch record, so the kind holds only calls
+  # that are genuinely in flight or genuinely lost. Ordered AFTER the append on
+  # purpose — if the append fails, the record staying is correct (the result is
+  # not durable, so the loss IS still open).
+  ct.settleToolIntent(p.convId, turnId, it.id)
   if resultImages.refs.len > 0:
     # Materialize into the projection through the ONE shared rule: the newest
     # images within the budget carry their data URL, an older one gets the
@@ -4686,6 +4728,17 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
             args = copy(args)
             args["__capture"] = %false
           calls.add((w.name, args))
+        # Record the intent to dispatch BEFORE anything is published (issue
+        # #143): the store then holds proof that these calls left the harness,
+        # which is what a resumed conversation needs to tell "dispatched, result
+        # lost" from "never ran". Best-effort — see recordToolIntents.
+        var intents: seq[ToolIntent] = @[]
+        for k, w in wave:
+          intents.add((turnId: turnId, callId: w.id, tool: w.name,
+                       component: ct.cat.toolIndex.getOrDefault(w.name),
+                       argsDigest: argsDigest(w.args),
+                       replay: ct.replayDeclaration(w.name)))
+        ct.recordToolIntents(intents)
         var outcomes: seq[ToolCallOutcome] = @[]
         try:
           outcomes = ct.dispatchToolCalls(calls)
@@ -4755,6 +4808,14 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
             # Private capture intent lets source tools separate exact bytes
             # from rendered notices. Never trust a model-supplied flag.
             callArgs["__capture"] = %(saveName.len > 0)
+          # Intent before the call leaves (issue #143), for the same reason as
+          # the wave path above. A parse-failed call never reaches here — it
+          # was never dispatchable, so it must not claim to have been.
+          ct.recordToolIntents(@[(turnId: turnId, callId: it.id,
+                                  tool: it.name,
+                                  component: ct.cat.toolIndex.getOrDefault(it.name),
+                                  argsDigest: argsDigest(it.args),
+                                  replay: ct.replayDeclaration(it.name))])
           let value = ct.dispatchToolCall(it.name, callArgs)
           if value != nil and value{"__toolError"}.getBool(false):
             oc = ToolCallOutcome(ok: false, value: value,
@@ -5923,7 +5984,11 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
     # `stored`/`storedNodes` are 1:1 and canonical-only at this point (the
     # system and checkpoint nodes are added to the ledger below), which is why
     # the repair happens BEFORE the ledger is assembled.
-    let healed = healToolPairing(sessionId, stored, storedNodes)
+    # Surviving dispatch records (kind toolintent, issue #143): evidence of
+    # which calls left the harness before the crash. They sharpen the
+    # synthesized result's wording, and the repair names them in the ledger.
+    let intents = ct.loadToolIntents(sessionId)
+    let healed = healToolPairing(sessionId, stored, storedNodes, intents)
     # Canonical ids the repair removed from the projection. A committed
     # projection's `prunes` may still name one of them (§6.3 prune replay):
     # that is dead weight like a trim-dropped ref, not drift, and refusing it
@@ -5938,6 +6003,25 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
       echo "core: tool-pair repair for " & sessionId & ": " &
            $healed.added & " synthesized result(s), " & $healed.dropped &
            " unpaired tool message(s) dropped from the request"
+    # The records have done their job. A record is deleted once its call id is
+    # ANSWERED in the projection this load built or was REPORTED in the ledger
+    # above (the model has then been told) — otherwise the NEXT load would
+    # blame the same call twice and the kind would grow with history. A record
+    # belonging to a turn this load cannot see (a live turn in another
+    # process, a wave still in flight) is left alone: deleting it would erase
+    # the only evidence if that turn's result is what gets lost.
+    if intents.len > 0:
+      var accounted = initHashSet[string]()
+      for m in stored:
+        if m{"role"}.getStr("") == "tool":
+          accounted.incl m{"tool_call_id"}.getStr("")
+      for e in healed.entries:
+        if e{"action"}.getStr("") == "synthesized":
+          accounted.incl e{"callId"}.getStr("")
+      var ids: seq[string] = @[]
+      for callId, _ in intents:
+        if callId in accounted: ids.add(callId)
+      ct.clearToolIntentIds(sessionId, ids)
     for m in stored: entry.messages.add(m)
     # Image attachments: rebuild the provider projection from the refs. The
     # rule is greedy-newest within the budget and a pure function of the
@@ -6660,9 +6744,22 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
     # forbids, and "availability is never enforcement" is the rule 0.6.0 opens
     # with.
     block:
-      var sandboxJson = encodeSandboxPolicy(entry.sandboxState)
+      # The EFFECTIVE policy, which is what the seams actually act on: a
+      # conversation's own workspace is always inside its own policy
+      # (`ensureWorkspace`), so a readback after a workspace move names the
+      # tree the tools will accept rather than only the persisted roots.
+      var effective = entry.sandboxState
+      if effective.enabled: effective.ensureWorkspace(entry.workspace)
+      var sandboxJson = encodeSandboxPolicy(effective)
       sandboxJson["enforced"] = %false
       sandboxJson["state"] = %"configured"
+      # Which halves act on it (issue #91 item 3): the in-process file tools
+      # and the policy-driven shell guard enforce; the rest of the component
+      # surface does not yet. `enforced` above stays the whole-conversation
+      # answer, which is still no.
+      sandboxJson["seams"] = %*{
+        "filesystem": (if effective.enabled: "enforced" else: "off"),
+        "shell": (if effective.enabled: "enforced" else: "off")}
       sandboxJson["rev"] = %ct.loadSandboxPolicy(sessionId, entry.workspace).rev
       status["sandbox"] = sandboxJson
     try:

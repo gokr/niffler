@@ -580,12 +580,15 @@ test that the child's message ids are dense and start at `:0000000001`.
 Shipped on `feat/subagents-v2`; tests in `tests/t_agentfork.nim` (32 checks,
 own sandbox, scripted `frk-*` parents in `components/ctxtest`).
 
-- **The balanced cut needed to be TWO passes, not one.** The planned
+- **Original implementation (superseded): the balanced cut used two passes.**
+  The current scanner skips broken turns and resumes at later user records;
+  see [the wire contract](../WIRE.md#subagent-fork-fork-true--lastk--maxchars).
+  The planned
   "scan for the last message that closes a turn" merges a crash-dangling
   turn (user → assistant-with-tool_calls → no results) into the NEXT
   completed turn when the block scanner keeps the first unclosed user open —
   and the copied prefix would then contain a dangling `tool_call_id`,
-  exactly the rejection the design exists to prevent. The shipped rule is
+  exactly the rejection the design exists to prevent. The original rule was
   DSH's contiguous-from-0 made literal: `balancedPrefixLen` walks the
   transcript with a pending-calls count and stops at the FIRST record that
   breaks provider validity (a user over unanswered calls, an orphaned tool

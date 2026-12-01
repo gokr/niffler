@@ -636,8 +636,11 @@ work lives in [PLAN.md](PLAN.md); proposals live in
 - Compilation-free JavaScript execution for TypeScript components.
 - `fabric {api: true}` declarations and teammate-style collaboration.
 - Automatic thinking/model escalation and de-escalation.
-- Completed per-conversation sandbox enforcement and macOS Seatbelt support.
-  The opt-in Linux shell guard and partial mask checks are implemented; see
+- macOS Seatbelt support, network permission as its own policy and conditional
+  grants. The opt-in Linux shell guard, the per-conversation policy with the
+  in-process file tools enforcing it, and the mask checks are implemented; every
+  other reader (`git`, `lsp`, `repomap`, MCP servers, the builder) still needs
+  its `x-harness.sandbox` declaration. See
   [current limits](research/SANDBOX-BASH-STATUS.md).
 - A real-provider acceptance run of the F2 exit (patch/commit artifact), and
   automatic retry of work whose outcome is `uncertain`. Delegation, admission

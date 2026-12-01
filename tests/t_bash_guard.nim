@@ -162,18 +162,28 @@ proc main() =
         insideRun{"sandbox"}{"state"}.getStr("") == "applied", $insideRun)
 
   # A READ-only approval must never reach the launcher as a writable --allow.
+  # It is now SUPPORTED (the launcher has a `--ro-allow` read bind), so the
+  # assertion is the property rather than the old refusal: a command launched
+  # under a policy naming this root can READ what is there and still cannot
+  # write into it. Before the vocabulary existed the guard refused the whole
+  # launch, which meant a human's `addRead` approval disabled `bash` — the
+  # opposite of what was asked for.
   let readonly = root / "readonly-root"
   createDir(readonly)
+  writeFile(readonly / "reference", "READ-ONLY-CONTENT")
   let roRun = call(nc, "bash", "bash", %*{
-    "command": "echo forged > " & quoteShell(readonly / "w"), "cwd": a,
+    "command": "cat " & quoteShell(readonly / "reference") &
+               "; echo forged > " & quoteShell(readonly / "w"), "cwd": a,
     "timeoutMs": 10000, "__workspace": {"root": a},
     "__sandbox": {"version": 1, "enabled": true, "reach": "strict",
                   "readRoots": [a, readonly], "writeRoots": [a], "denyPatterns": []}}, 20000)
-  check("unsupported read-only root is explicitly refused before execution",
-        roRun{"exit_code"}.getInt(0) == 125 and
-        roRun{"sandbox"}{"state"}.getStr("") == "refused" and
-        roRun{"text"}.getStr("").contains("read-only sandbox roots") and
+  check("a read-only root is readable under a policy launch",
+        roRun{"text"}.getStr("").contains("READ-ONLY-CONTENT"), $roRun)
+  check("a read-only root is still not writable by that launch",
         not fileExists(readonly / "w"), $roRun)
+  check("the launch really was confined",
+        roRun{"sandbox"}{"state"}.getStr("") == "applied" and
+        roRun{"sandbox"}{"reach"}.getStr("") == "strict", $roRun)
 
   # The policy cannot turn OFF an operator who asked for confinement.
   let offRun = call(nc, "bash", "bash", %*{

@@ -15,11 +15,8 @@
 #
 #   curl -fsSL .../bootstrap.sh | bash -s -- /where/you/want/niffler
 #
-# This script only orchestrates the Makefile front door (`make setup`,
-# `make build`, `make install-tui`, and on request the optional `make
-# install-lsp` / `install-tools` / `install-jev`) — it invents no build or
-# install logic of its own (the PATH-entry logic lives in scripts/install.sh
-# behind `make install`).
+# Build once with `make release`, then use the same PATH/plugin installer
+# as `make install-tui`, without asking Make to build again.
 #
 # Arguments / environment:
 #   --dry-run          print the plan and what would run, change nothing
@@ -58,7 +55,7 @@ usage: bootstrap.sh [--dry-run] [--server] [<dir>]
  ~/niffler: <dir> or NIF_INSTALL_DIR pick the location), installs every
  missing prerequisite (git, make, Go — and asks about optional Node.js, for
  npx skills / npm MCP servers / TypeScript components), then runs make
- setup, make build and make install-tui, and finally offers the optional
+ setup, builds optimized binaries once, installs the TUI, and offers the optional
  extras (make install-lsp, install-tools, install-jev) one by one — each an
  explicit [y/N], Enter skips. Idempotent.
 EOF
@@ -106,7 +103,7 @@ if [ "$SERVER" = 1 ]; then
 info "5. server mode                no TUI, PATH installation or optional extras"
 info "                              service install/start is a separate explicit action"
 else
-info "5. make install-tui           PATH entries (NIF_BIN_DIR, else auto-detected): niffler,"
+info "5. install TUI + wrappers    PATH entries (NIF_BIN_DIR, else auto-detected): niffler,"
 info "                              niffler-cli, niffler-console + the niffler-tui wrapper"
 info "                              (niffler-prefixed names only — component binaries never shadow Unix tools)"
 info "then optional extras, each asked one by one ([y/N] — Enter skips):"
@@ -135,6 +132,7 @@ if [ "$DRY_RUN" = 0 ] && [ -z "${NIF_ASSUME_YES:-}" ]; then
 fi
 
 REPO_URL="https://github.com/gokr/niffler.git"
+FRESH_CLONE=0
 
 # Step 1 — consent to the location first (zero side effects before it), then
 # make sure git + make exist on a pristine machine, then find or make the clone.
@@ -287,6 +285,7 @@ else
       fi
     fi
   else
+    FRESH_CLONE=1
     if [ "$REF" = "main" ]; then
       info "cloning $REPO_URL (latest development)"
       run git clone "$REPO_URL" "$ROOT"
@@ -306,15 +305,15 @@ if [ "$DRY_RUN" = 0 ] && ! command -v make >/dev/null 2>&1; then
   die "make is required (step 1 should have installed it)"
 fi
 
-# Step 2 — platform prerequisites. Server setup omits optional Node too.
-if [ "$SERVER" = 1 ]; then export NIF_SERVER=1; fi
+# Older release tags use NIF_SERVER only in `make setup` to skip Node.
+# Keep that compatibility here: Node was already offered separately.
 if [ "${NIF_SKIP_SETUP:-0}" = "1" ]; then
   say "step 2/5 — skipped (NIF_SKIP_SETUP=1): make setup would install prerequisites"
 else
   say "step 2/5 — make setup: Nim toolchain + nimble packages"
   if [ "$DRY_RUN" = 1 ]; then
-    run make setup
-  elif make setup < /dev/null; then
+    run make setup NIF_SERVER=1
+  elif make setup NIF_SERVER=1 < /dev/null; then
     :
   else
     die "make setup failed — see the output above; make doctor in the clone reports what is missing. Fix and re-run (this script is idempotent)."
@@ -345,8 +344,26 @@ if [ "$SERVER" = 1 ]; then
 fi
 
 # Step 5 — PATH entries + the terminal client wrapper.
-say "step 5/5 — make install-tui: installing PATH entries + the niffler-tui wrapper"
-run make install-tui
+say "step 5/5 — installing PATH entries and the TUI without rebuilding"
+# Use the checked-out install script (also present on existing release tags).
+# A new checkout needs consent before its optional components can start.
+# Leave adopted homes and explicit trust settings to the harness.
+if [ "$FRESH_CLONE" = 1 ] && [ -z "${NIF_TRUST+x}" ]; then
+  if [ "$DRY_RUN" = 1 ]; then
+    info "would ask whether to trust the fresh checkout for the install boot"
+  elif hasTty; then
+    printf 'niffler-bootstrap: Trust the fresh checkout at %s to run its components for installation? [y/N] ' "$ROOT"
+    answer=""
+    read -r answer </dev/tty 2>/dev/null || answer=""
+    case "$answer" in
+      [Yy]|[Yy][Ee][Ss]) export NIF_TRUST=always ;;
+      *) die "TUI installation skipped; review the checkout before trusting and retrying" ;;
+    esac
+  else
+    die "TUI installation needs a trust decision for $ROOT; review it, then retry with NIF_TRUST=always if you trust it"
+  fi
+fi
+run env WITH_TUI=1 bash scripts/install.sh
 
 # Optional extras — genuinely optional add-ons, offered one by one and
 # defaulting to no (bare Enter skips every one): the harness runs fine

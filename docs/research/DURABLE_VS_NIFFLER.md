@@ -114,13 +114,17 @@ These are the five places Pi Durable has something Niffler does not.
 1. **Step-level durability.** The big one. Their unit of resume is the step
    (one model request, one tool call) with a checkpoint before each; ours is
    the turn — "killing it loses only the in-flight turn." A crash mid-tool
-   call in Niffler means redoing the turn, with no way to tell the model
-   whether a tool reran. Our `contextreceipt` store kind is a request-scoped
-   exactly-once guard, but only for the overflow-recovery path.
-2. **Replay-safety declarations.** `replay: "safe"` on a tool is a *semantic*
-   annotation about crash reruns. Our `x-harness.effect: "read"|"write"`
-   looks adjacent but governs fabric batch scheduling, not crash semantics —
-   it answers a different question.
+   call in Niffler means redoing the turn. **Partly closed (issue #143):**
+   `toolintent` records make the crashed window legible — a call that was
+   dispatched and whose result was lost is now reported as such, not as
+   "probably never ran" — but a dead turn is still re-run, not resumed from a
+   step checkpoint, so "the model is told what happened" (yes) is not "the turn
+   continues where it stopped" (no).
+2. **Replay-safety declarations — closed (issue #143).** `x-harness.replay:
+   "safe"` is the semantic annotation about crash reruns, read at dispatch time
+   and woven into the repaired result for a lost call. Our
+   `x-harness.effect: "read"|"write"` remains what it always was: fabric batch
+   scheduling, a different question.
 3. **Intervention hooks.** Our `hooks` component is deliberately
    observe-only (shell commands on bus events, `docs/MANUAL.md` § Hooks).
    Theirs is a chained before/after seam that can rewrite arguments, block
@@ -187,9 +191,10 @@ can reach.
 Borrow list, in the shape our architecture requires — each as a bus
 contract, never a core edit:
 
-- **Step-level replay** — a `replay` field beside `x-harness.effect`
-  (`"safe"` | `"never"`), plus runner-side tool-intent records so a resumed
-  turn can tell the model what reran. Biggest delta, biggest design lift.
+- **Step-level replay** — the `replay` field and the runner-side tool-intent
+  records SHIPPED (issue #143), so a resumed turn tells the model which calls
+  were issued. What remains of the item is the larger half: resuming a dead
+  turn's unfinished work from a checkpoint instead of redoing the turn.
 - **Intervention hooks** — generalize `hooks` from observe-only to a
   before/after chain component that answers a normalized contract (block /
   rewrite / pass) over the bus.

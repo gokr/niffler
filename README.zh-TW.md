@@ -32,7 +32,7 @@ Niffler 是一個極簡、可自我擴充的 agent harness。核心與每項能�
 
 需求：Nim 2.4.2+ 與 Go。`make setup` 會安裝這些以及其他平台先決條件（Ubuntu/macOS）、Nimble 相依項目與 ripgrep（匯流排合約測試會呼叫 `rg`；`grep` 元件本身在沒有它時會降級為可操作的錯誤）。Node.js 20+ 與 npm 是選用的——它們用於 TypeScript 元件、`npx` 技能與以 npm 為基礎的 MCP 伺服器。Niffler 使用純 Nim 的 [natsnim](https://github.com/gokr/natsnim) 用戶端；不需要安裝 `libnats` 或 `cnats`，匯流排本身就是本儲存庫建置到 `var/bin` 的 `nats-server`——絕不使用外部安裝。
 
-一行安裝：`scripts/bootstrap.sh` 會找到或建立複製、安裝先決條件，然後執行 `make setup`、`make release` 與 `make install-tui`：
+一行安裝：`scripts/bootstrap.sh` 會找到或建立複製、安裝先決條件，然後執行 `make setup`，只建置一次最佳化二進位檔，再安裝 TUI 與 PATH 包裝程式：
 `curl -fsSL https://raw.githubusercontent.com/gokr/niffler/main/scripts/bootstrap.sh | bash`。
 以下步驟是手動開發設定（`make build` 產生除錯二進位檔；安裝程式使用最佳化的發行二進位檔）。
 
@@ -41,8 +41,7 @@ git clone https://github.com/gokr/niffler.git
 cd niffler
 make setup                    # Ubuntu/macOS prerequisites and Nimble deps
 cp .env.example .env          # add an LLM API key; edit other settings as needed
-make build                    # core + components (no UI toolchain)
-make install-tui              # PATH entries + the niffler-tui terminal client
+make install-tui              # builds debug binaries and installs the chat client
 niffler-tui                   # terminal chat; boots this clone's harness
 ```
 

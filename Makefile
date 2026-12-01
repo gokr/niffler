@@ -52,10 +52,9 @@ GO_SRCS  = $(filter-out %_test.go,$(wildcard components/$(1)/*.go)) components/$
 # for development and CI. `make release` rebuilds into var/bin with
 # -d:release (optimized) for benching and production; `make build` swaps
 # the debug binaries back. Go components are unaffected (I/O-bound).
-# make tracks timestamps, not build modes — a mode flip is stamped in
-# var/bin/.mode and wipes var/bin so nothing stale survives the switch.
+# A mode switch makes shipped Nim targets stale, not unrelated binaries.
 NIMFLAGS ?=
-MODE := var/bin/.mode
+MODE := var/bin/.build-flags
 
 # A Wails-based desktop UI lives outside this repository (gokr/niffler-ui) as
 # an experimental side project: unmaintained right now, not built, installed or
@@ -112,7 +111,7 @@ SQLITE_VEC_INC = shim="$${TMPDIR:-/tmp}/niffler-sqlite-inc"; mkdir -p "$$shim"; 
         install-node install-native-deps install-nim-deps check-nim-deps \
         install-tools install-lsp install-jev von-up von-down
 
-.PHONY: help-tests help-advanced build-release stop stop-all test-go
+.PHONY: help-tests help-advanced build-release release stop stop-all test-go
 
 help:
 	@echo 'Niffler — everyday commands (default: build)'
@@ -122,8 +121,8 @@ help:
 	@echo '  build-release   Optimized local binaries; NOT a tag or GitHub release'
 	@echo '  install         Build + PATH wrappers; optionally install the TUI'
 	@echo '  uninstall       Remove PATH wrappers; keep data and installed plugins'
-	@echo '  clean           Delete ONLY var/bin/, var/nimcache/, nimcache/'
-	@echo '                  Store, benchmarks, logs, plugins and var/build/ survive'
+	@echo '  clean           Remove shipped build/test artifacts and compiler caches'
+	@echo '                  Plugin binaries, store, benchmarks, logs and var/build/ survive'
 	@echo ''
 	@echo 'Run and inspect'
 	@echo '  run             Build + interactive admin shell (not the chat UI)'
@@ -170,7 +169,7 @@ help-advanced:
 	@echo '  install-sandbox-profile / uninstall-sandbox-profile'
 	@echo '                       Optional AppArmor configuration for bubblewrap'
 	@echo '  install-go / install-nim / install-node / install-native-deps / install-nim-deps'
-	@echo '                       Individual prerequisite installers used by setup'
+	@echo '                       Individual installers; Node is opt-in (not in setup)'
 	@echo '  von-up / von-down    Persist/remove supervised Von launcher (live harness needed)'
 	@echo ''
 	@echo 'Disruptive operations — not cleanup'
@@ -435,10 +434,7 @@ check-nim-deps:
 		exit 1; \
 	fi
 
-components:
-	$(BUILD_LOCK) env NIF_LOCK_HELD=1 $(MAKE) --no-print-directory components-inner
-
-components-inner: check-nim-deps var/bin/niffler var/bin/session var/bin/store-sqlite var/bin/store-tidb var/bin/bash \
+SHIPPED_BINS := var/bin/niffler var/bin/session var/bin/store-sqlite var/bin/store-tidb var/bin/bash \
 	var/bin/niffler-sandbox \
 	var/bin/edit var/bin/locks var/bin/lsp var/bin/repomap var/bin/processes var/bin/heartbeat var/bin/fleet var/bin/grep var/bin/git \
 	var/bin/builder var/bin/plugins var/bin/config var/bin/skills var/bin/fetch var/bin/jev var/bin/von var/bin/local-embed \
@@ -449,18 +445,37 @@ components-inner: check-nim-deps var/bin/niffler var/bin/session var/bin/store-s
 	var/bin/hooks var/bin/nats-server \
 	var/bin/mcp var/bin/mcp-bridge
 
-build:
-	@mkdir -p var/bin; if [ "$$(cat $(MODE) 2>/dev/null)" = "release" ]; then \
-		echo debug > $(MODE); rm -f var/bin/*; \
-		echo "release binaries detected — wiped var/bin for a debug rebuild"; fi
-	@$(MAKE) --no-print-directory components
+GO_BINS := $(addprefix var/bin/,store-sqlite store-tidb llm-openai models provider llm nats-server mcp mcp-bridge)
+$(filter-out $(GO_BINS),$(SHIPPED_BINS)): $(MODE)
+
+# Check effective flags on every build, but preserve the stamp mtime when
+# they match. The lock covers both the stamp and the entire build. Run the
+# stamp before the inner make so it sees the new mtime on its first stat.
+.PHONY: build-flags
+build-flags: | var/bin
+	@set -e; printf '%s\n' "$$NIMFLAGS" > $(MODE).tmp; \
+	if cmp -s $(MODE).tmp $(MODE); then rm -f $(MODE).tmp; \
+	else mv -f $(MODE).tmp $(MODE); fi
+
+# Direct binary targets also work in a new checkout.
+$(MODE): | var/bin
+	$(BUILD_WRAP) $(MAKE) --no-print-directory build-flags
+
+export NIMFLAGS
+components:
+	$(BUILD_LOCK) env NIF_LOCK_HELD=1 $(MAKE) --no-print-directory build-with-flags
+
+.PHONY: build-with-flags
+build-with-flags: build-flags
+	@$(MAKE) --no-print-directory components-inner
+
+components-inner: check-nim-deps $(SHIPPED_BINS)
+
+build: components
 
 release:
-	@mkdir -p var/bin; if [ "$$(cat $(MODE) 2>/dev/null)" != "release" ]; then \
-		echo release > $(MODE); rm -f var/bin/*; \
-		echo "debug binaries detected — wiped var/bin for a release rebuild"; fi
-	$(BUILD_LOCK) env NIF_LOCK_HELD=1 $(MAKE) --no-print-directory NIMFLAGS=-d:release components-inner
-	@echo "release binaries in var/bin (-d:release) — 'make build' swaps debug back"
+	@$(MAKE) --no-print-directory components NIMFLAGS=-d:release
+	@echo "Optimized binaries in var/bin; 'make build' restores debug binaries."
 
 # CLI/terminal integration: niffler-prefixed symlinks + the on-demand
 # niffler-tui wrapper in a user bin dir (see scripts/install.sh — never
@@ -800,6 +815,12 @@ test-locks:   build var/bin/test_t_locks   ; $(TEST_LOCK) env "NIF_REPO_ROOT=$(R
 test-sandbox: build var/bin/test_t_sandbox var/bin/niffler-sandbox
 	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_sandbox
 	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" NIF_SANDBOX_ALLOW_DEGRADED=1 ./var/bin/test_t_sandbox
+# Filesystem-tool confinement (issue #91 item 3): the pure reach-gate decision
+# plus the real edit/grep components refusing what the policy excludes.
+test-fsgate: build var/bin/test_t_fsgate_unit
+	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_fsgate_unit
+test-fstools: build var/bin/test_t_sandbox_fstools var/bin/edit var/bin/grep var/bin/store-sqlite
+	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_sandbox_fstools
 test-arbitration: build var/bin/test_t_arbitration ; $(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_arbitration
 test-approval-breaker: build var/bin/test_t_approval_breaker ; $(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_approval_breaker
 test-core-config: build var/bin/test_t_core_config ; $(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_core_config
@@ -830,6 +851,10 @@ test-ctx-accounting: build var/bin/test_t_ctx_accounting ; $(TEST_LOCK) env "NIF
 test-context-status: build var/bin/test_t_context_status ; $(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_context_status
 test-context-drains: build var/bin/test_t_context_drains ; $(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_context_drains
 test-toolpair-unit: build var/bin/test_t_toolpair_unit ; $(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_toolpair_unit
+# Durable tool dispatch records (issue #143): a turn killed mid-dispatch leaves
+# evidence that the call was issued, and the repaired request says so.
+test-toolintent: build var/bin/test_t_toolintent var/bin/cli var/bin/fixture-mock-llm
+	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_toolintent
 test-toolpair-heal: build var/bin/test_t_toolpair_heal ; $(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_toolpair_heal
 test-compaction: build var/bin/test_t_compaction ; $(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_compaction
 # §8.7 conformance runner: suite run proves the shipped component; point
@@ -869,7 +894,7 @@ recover: build
 # Explicit build-output allowlist: never remove var/ itself. Preserve the
 # store (including WAL/SHM/lock files), runtime state and var/build sources.
 clean:
-	$(BUILD_LOCK) rm -rf var/bin var/nimcache nimcache
+	$(BUILD_LOCK) bash -ec 'rm -f -- $(SHIPPED_BINS) $(TEST_BINS) $(FIXTURE_BINS) var/bin/smoke $(MODE) $(MODE).tmp var/bin/.mode; rm -rf -- var/nimcache nimcache'
 
 # ---------------------------------------------------------------------------
 # prerequisites
@@ -878,7 +903,7 @@ clean:
 # and Clang must exist before Nimble builds Futhark and BitBarrel.
 setup:
 	@set -e; for target in install-native-deps install-nim install-nim-deps \
-		install-go install-tools-rg $(if $(filter 1,$(NIF_SERVER)),,install-node); do \
+		install-go install-tools-rg; do \
 		$(MAKE) --no-print-directory $$target; \
 	done
 	@echo "setup done — verify with 'make doctor', then 'make'"

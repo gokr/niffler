@@ -174,7 +174,7 @@ proc newCatalog*(nc: NatsConnection): Catalog =
         "sessionId": {"type": "string",
                       "description": "Conversation id (conv-*). Omit or leave empty to report the current session"}
       },
-      "x-harness": {"onDemand": true, "effect": "read"}
+      "x-harness": {"onDemand": true, "effect": "read", "replay": "safe"}
     }))
   coreReg.tools.add(ToolReg(name: "discover", component: "core",
     schema: %*{
@@ -190,7 +190,7 @@ proc newCatalog*(nc: NatsConnection): Catalog =
       # ONLY the effect is declared: discover is a DIRECT tool (no onDemand),
       # and adding onDemand here would drop it from every conversation's frozen
       # toolset — a different, much larger change than this fix.
-      "x-harness": {"effect": "read"},
+      "x-harness": {"effect": "read", "replay": "safe"},
       "description": "Find capabilities: no query lists component routing hints; component lists tool summaries. For exact schemas use discover {tools:[name]}, then invoke.",
       "properties": {
         "query": {"type": "string", "description": "Case-insensitive keywords (word-AND)"},
@@ -288,7 +288,7 @@ proc newCatalog*(nc: NatsConnection): Catalog =
         "after": {"type": "string"},
         "limit": {"type": "integer", "minimum": 1, "maximum": 1000}
       },
-      "x-harness": {"hidden": true, "effect": "read"}
+      "x-harness": {"hidden": true, "effect": "read", "replay": "safe"}
     }))
   coreReg.tools.add(ToolReg(name: "admission_get", component: "core",
     schema: %*{
@@ -299,7 +299,7 @@ proc newCatalog*(nc: NatsConnection): Catalog =
         "key": {"type": "string", "description": "The requester-chosen admission key, exactly as submitted"}
       },
       "required": ["session", "key"],
-      "x-harness": {"onDemand": true, "effect": "read"}
+      "x-harness": {"onDemand": true, "effect": "read", "replay": "safe"}
     }))
   coreReg.tools.add(ToolReg(name: "session_prepare", component: "core",
     schema: %*{

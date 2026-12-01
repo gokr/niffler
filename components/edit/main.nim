@@ -26,6 +26,7 @@ import std/[algorithm, base64, json, math, os, posix, sequtils,
 import checksums/sha1
 import niffler/sdk
 import niffler/readscope
+import niffler/fsgate
 
 proc posixStat(pathname: cstring, buf: var Stat): cint {.importc: "stat",
   header: "<sys/stat.h>".}
@@ -168,11 +169,23 @@ type TextFile = object
   ending: string
   normalized: string
 
-proc loadText(displayPath: string): TextFile =
+proc sandboxGate(args: JsonNode): FsGate =
+  ## The filesystem reach decision for this dispatch. Core injects `__sandbox`
+  ## only for tools that declare `x-harness.sandbox`; an absent document means
+  ## a direct bus call (no conversation, therefore no policy) and leaves the
+  ## tools exactly as they were — the same rule stage B set for the shell
+  ## guard, and the reason nothing here reads the process cwd for authority.
+  gateFromContext(if args == nil: nil else: args{"__sandbox"})
+
+proc loadText(displayPath: string, gate = FsGate()): TextFile =
   ## Read a text file for editing: relative paths resolve against NIF_ROOT,
   ## symlinks are followed to the target, the BOM is stripped (restored on
   ## write) and line endings normalized to \n (restored on write). Binaries,
   ## UTF-16/32 text and oversized files are refused.
+  ##
+  ## `gate` is the conversation's filesystem reach: every loader in this
+  ## component funnels through here, so read, edit, replace_across and the
+  ## select path are all covered at ONE place instead of four that could drift.
   let target = followSymlink(toCwd(displayPath, rootDir()))
   if dirExists(target):
     raise newException(ValueError,
@@ -189,6 +202,10 @@ proc loadText(displayPath: string): TextFile =
   # echo the very content the mask exists to hide.
   if isMasked(target):
     raise newException(ValueError, "[E_MASKED] " & maskRefusal(displayPath))
+  # A confined conversation reaches only its approved roots. Checked BEFORE the
+  # read, so the bytes never enter this process, and after the mask check so a
+  # masked path keeps its own, more specific refusal.
+  guardRead(gate, target, displayPath)
   let raw = readFile(target)
   if raw.len == 0:
     raise newException(ValueError,
@@ -459,11 +476,17 @@ var gLazyInstructions = initTable[string, bool]()
 const instructionCandidates = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD"]
 const localInstruction = "AGENTS.local.md"
 
-proc lazyInstructionText(session, target: string): string =
+proc lazyInstructionText(session, target: string, gate = FsGate()): string =
   ## Return newly discovered instructions for directories below the harness
   ## root. The initial system prompt already contains the root/ancestor
   ## constitution; read-triggered loading keeps monorepo subtrees out of that
   ## frozen prefix until the model actually enters one.
+  ##
+  ## `gate` matters here: this is a READ the model did not ask for, of files it
+  ## did not name, so a confined conversation must not receive instructions out
+  ## of a tree its policy excludes. Skipping them is silent by design — a
+  ## policy refusal is not a read failure and must not turn a working read into
+  ## an error.
   if session.len == 0: return ""
   var root = absolutePath(rootDir())
   while root.len > 1 and root.endsWith("/"): root.setLen(root.len - 1)
@@ -481,6 +504,7 @@ proc lazyInstructionText(session, target: string): string =
     let local = dir / localInstruction
     if fileExists(local): paths.add(local)
     for path in paths:
+      if gate.isConfined and not gate.allowRead(path): continue
       let key = session & "\x1f" & path
       if gLazyInstructions.hasKey(key): continue
       gLazyInstructions[key] = true
@@ -880,7 +904,7 @@ proc hEdit(c: Component, args: JsonNode): JsonNode =
     planned.add(PlannedEdit(oldString: oldS, newString: newS,
                             replaceAll: replaceAll))
 
-  let file = loadText(path)
+  let file = loadText(path, sandboxGate(args))
   let content = file.normalized
 
   # Staleness gate: this conversation last saw different bytes — external
@@ -930,6 +954,9 @@ proc hEdit(c: Component, args: JsonNode): JsonNode =
 
   let entry = UndoEntry(content: content, bom: file.bom, ending: file.ending,
                         resultContent: applied)
+  # Writing is a SEPARATE reach from reading: a read-only approval must not
+  # become a write through a tool that happens to read first.
+  guardWrite(sandboxGate(args), file.absPath, displayPath(args, path))
   let undo = saveUndo(c, session, file.absPath, entry)
   if not undo.persisted:
     raise newException(ValueError,
@@ -1142,8 +1169,15 @@ proc hReplaceAcross(c: Component, args: JsonNode): JsonNode =
       "[E_BAD_SHAPE] replace_across needs \"paths\" (explicit files) or " &
       "\"glob\" (e.g. \"f*.go\", \"**/*.go\").")
   var files: seq[string] = @[]
+  # A glob may select paths outside the conversation's roots (core resolves the
+  # pattern, but a recursive walk can leave the tree through a symlink). Refuse
+  # the WHOLE call before phase 1 rather than silently skipping: replace_across
+  # is atomic by construction, and a partial write is the blast radius it exists
+  # to avoid.
+  let gate = sandboxGate(args)
   for f in raw:
     let abs = followSymlink(toCwd(f, rootDir()))
+    guardWrite(gate, abs, displayPath(args, f))
     if abs notin files:
       files.add(abs)
   if files.len > MAX_REPLACE_FILES:
@@ -1195,7 +1229,7 @@ proc hReplaceAcross(c: Component, args: JsonNode): JsonNode =
     if not fileExists(abs):
       missing.add(abs)
       continue
-    let file = loadText(abs)
+    let file = loadText(abs, gate)
     let pre = file.normalized
     let (post, counts) = applyRules(pre, rules)
     for n in counts: total += n
@@ -1301,6 +1335,8 @@ proc hUndoLastEdit(c: Component, args: JsonNode): JsonNode =
   let path = pathNode.getStr()
   let target = followSymlink(toCwd(path, rootDir()))
   let session = args{"__session"}{"session"}.getStr("")
+  guardRead(sandboxGate(args), target, displayPath(args, path))
+  guardWrite(sandboxGate(args), target, displayPath(args, path))
   let (found, entry) = undoEntry(c, session, target)
   if not found:
     raise newException(ValueError,
@@ -1512,8 +1548,14 @@ proc hRead(c: Component, args: JsonNode): JsonNode =
   # policy decision instead of retrying variations.
   if isMasked(target):
     raise newException(ValueError, "[E_MASKED] " & maskRefusal(shownPath))
+  # The conversation's filesystem reach, checked where the bytes are actually
+  # read. Every spelling that reaches this point (path, reads[].path,
+  # windows[], glob-selected items) is covered here by construction, so a new
+  # argument shape cannot bypass the check — the same reason the mask check
+  # above lives here rather than in the argument parsers.
+  guardRead(sandboxGate(args), target, shownPath)
   let raw = readFile(target)
-  let lazy = lazyInstructionText(session, target)
+  let lazy = lazyInstructionText(session, target, sandboxGate(args))
   if raw.len == 0:
     let notice = "[] " & shownPath & " is empty (0 lines). Use write to create content."
     if capture: return %*{"text": notice, "__captureText": ""}
@@ -1743,6 +1785,7 @@ proc hReadBatch(c: Component, args: JsonNode, requests: seq[ReadRequest],
       var itemArgs = %*{"path": req.path, "force": force,
                         "__session": args{"__session"},
                         "__workspace": args{"__workspace"},
+                        "__sandbox": args{"__sandbox"},
                         "__capture": args{"__capture"}.getBool(false)}
       if req.hasRange:
         itemArgs["offset"] = %req.offset
@@ -1920,7 +1963,7 @@ proc hReadSelect(c: Component, args: JsonNode): JsonNode =
         continue
       var content = ""
       try:
-        content = loadText(abs).normalized
+        content = loadText(abs, sandboxGate(args)).normalized
       except CatchableError as e:
         # One binary/directory target must not abort the batch: the content
         # path (hReadBatch) is per-item tolerant, and a select over a real
@@ -2065,6 +2108,7 @@ proc hReadTool(c: Component, args: JsonNode): JsonNode =
     var itemArgs = %*{"path": requests[0].path, "force": force,
                       "__session": args{"__session"},
                       "__workspace": args{"__workspace"},
+                      "__sandbox": args{"__sandbox"},
                       "__capture": args{"__capture"}.getBool(false)}
     if requests[0].hasRange:
       itemArgs["offset"] = %requests[0].offset
@@ -2099,6 +2143,9 @@ proc hWrite(c: Component, args: JsonNode): JsonNode =
   if dirExists(target):
     raise newException(ValueError,
       target & " is a directory — write needs a file path")
+  # Write reach, before the file is touched: a create outside the policy's
+  # writable roots is the accidental-damage class this gate exists for.
+  guardWrite(sandboxGate(args), target, displayPath(args, target))
   let overwrote = fileExists(target)
   writeAtomic(target, content)
   let session = args{"__session"}{"session"}.getStr("")
@@ -2164,6 +2211,11 @@ discard comp.tool("read", toolSchema(%*{
   "Read verbatim text: path for one file, reads for up to 12 files/ranges; offset/limit window them. Select items use glob to list paths, or a literal pattern to fetch match regions. Do not mix content and select items. A path that IS an image (png/jpeg/gif/webp/bmp, detected by its bytes, not its extension) returns the image for you to LOOK AT instead of text — use it for screenshots, rendered charts and visual debugging; the caption names the file, format and dimensions. An image too large to send is reported as such, not resized: shrink it with bash and read the result."), hReadTool,
   %*{"timeoutMs": 60000, "parallel": true, "sessionId": true,
      "variables": true,
+     # The conversation's filesystem reach. Declaring it is what makes core
+     # inject `__sandbox` (stage B's opt-in-is-data rule): without the
+     # declaration this tool receives nothing and a confined conversation's
+     # `read` would keep reaching the whole filesystem.
+     "sandbox": true,
      # `effect: read` is deliberate: fabric's batch host would otherwise
      # classify `read` as a write and serialize every batch read. The tool is
      # workspace-read-only; the only writes it can make are (a) the rare
@@ -2177,6 +2229,11 @@ discard comp.tool("read", toolSchema(%*{
      # x-harness.derivable in docs/WIRE.md). It is declared, not inferred: a
      # component that cannot guarantee re-obtainability simply omits it.
      "derivable": true,
+     # A lost read RESULT is safe to re-issue: reading twice changes nothing on
+     # disk. Every mutation in this component stays undeclared on purpose — the
+     # default is `never`, because a second `edit` after a lost result would try
+     # to apply an old_string the first one already consumed.
+     "replay": "safe",
      "workspace": {"pathFields": ["path", "glob"],
                    "pathArrayFields": ["paths"],
                    "pathObjectArrayFields": [{"field": "reads",
@@ -2213,7 +2270,7 @@ discard comp.tool("edit", toolSchema(%*{
 }, @["path", "edits"],
   "Apply contextual replacements in one existing file. Copy old_string from a read; each must match once unless replace_all. All edits match the original file."), hEdit,
   %*{"approval": "always", "timeoutMs": 300000, "sessionId": true,
-     "variables": true,
+     "variables": true, "sandbox": true,
      "writes": {"paths": ["path"]},
      "workspace": {"pathFields": ["path"]}})
 
@@ -2245,7 +2302,7 @@ discard comp.tool("replace_across", toolSchema(%*{
 }, @["replace"],
   "Apply identical literal replacements across files selected by paths and/or glob; no pre-read needed. Every occurrence; rules run in order. Unmatched files pass, a zero total refuses. Use edit for contextual changes."), hReplaceAcross,
   %*{"approval": "always", "timeoutMs": 300000, "sessionId": true,
-     "variables": true,
+     "variables": true, "sandbox": true,
      "writes": {"paths": ["glob", "paths"]},
      "workspace": {"pathFields": ["glob"], "pathArrayFields": ["paths"]}})
 
@@ -2260,7 +2317,7 @@ discard comp.tool("undo_last_edit", toolSchema(%*{
   "modified or deleted after the edit — re-read and edit forward instead. " &
   "The result shows the diff of the revert."), hUndoLastEdit,
   %*{"approval": "always", "timeoutMs": 120000, "onDemand": true,
-     "sessionId": true,
+     "sessionId": true, "sandbox": true,
      "workspace": {"pathFields": ["path"]}})
 
 discard comp.tool("write", toolSchema(%*{
@@ -2278,7 +2335,7 @@ discard comp.tool("write", toolSchema(%*{
   "Create or overwrite a complete file atomically; creates parent directories. Use edit for partial changes. Cap " &
   $maxWriteBytes() & " bytes."), hWrite,
   %*{"approval": "always", "timeoutMs": 60000, "sessionId": true,
-     "variables": true,
+     "variables": true, "sandbox": true,
      "writes": {"paths": ["path"]},
      "workspace": {"pathFields": ["path"]}})
 

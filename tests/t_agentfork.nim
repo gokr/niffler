@@ -280,10 +280,8 @@ proc main() =
         "lastK copied " & $cut{"fork"}{"copied"}.getInt(0) & " vs full " &
         $full{"fork"}{"copied"}.getInt(0))
 
-  # A crash mid-HISTORY (dangling turn NOT at the tail) truncates the fork
-  # at the corruption: the seed is contiguous-from-0, so with dangling
-  # records at the HEAD of a fresh parent, nothing is forkable and the call
-  # fails closed instead of copying an unbalanced prefix.
+  # An interrupted turn at the head does not hide a later finished turn
+  # from a supervised fork.
   var hn = 0
   for d in dangling:
     inc hn
@@ -291,11 +289,56 @@ proc main() =
       %*{"kind": "message",
          "id": "frk-cut2:" & align($hn, 6, '0'), "value": d}, 10_000)
   turn("frk-cut2")            # stage 0: a plain completed turn
-  turn("frk-cut2")            # stage 2: fork the corrupted history
+  turn("frk-cut2")            # stage 2: fork after the interrupted turn
   let headCut = lastTool("frk-cut2")
-  check("a mid-history crash truncates the fork (fail closed)",
-        headCut{"error"}.getStr("").contains("nothing to fork") and
-        headCut{"sessionId"}.getStr("") == "", $headCut)
+  let recovered = headCut{"sessionId"}.getStr("")
+  check("a supervised fork recovers history after a crash",
+        recovered.startsWith("agent-") and
+        headCut{"fork"}{"uptoId"}.getStr("") == "frk-cut2:000006" and
+        headCut{"fork"}{"copied"}.getInt(0) == 4 and
+        msgs(recovered).len > 4 and
+        not ($msgs(recovered)).contains("FRKDANGLING"), $headCut)
+
+  # Worktree incident: good turn, unanswered call, wake after restart,
+  # then a completed investigation. Add a wrong-ID response too: counting
+  # responses alone would incorrectly treat its turn as replayable.
+  let source = "frk-peer-recovery"
+  let records = @[
+    %*{"role": "user", "content": "before the crash"},
+    %*{"role": "assistant", "content": "before reply"},
+    dangling[0].copy(), dangling[1].copy(),
+    %*{"role": "user", "content": "[wake] background work settled"},
+    %*{"role": "assistant", "turnId": "wake", "content": "awake"},
+    dangling[0].copy(), dangling[1].copy(),
+    %*{"role": "tool", "tool_call_id": "wrong-id", "content": "wrong result"},
+    %*{"role": "assistant", "content": "invalid closing reply"},
+    %*{"role": "user", "content": "investigate install"},
+    %*{"role": "assistant", "turnId": "investigation", "content": "INSTALL FINDINGS"}
+  ]
+  for i, record in records:
+    record["conversationId"] = %source
+    let stored = call(nc, "store", "put", %*{"kind": "message",
+      "id": source & ":" & align($(i + 1), 6, '0'), "value": record}, 10_000)
+    check("seed peer recovery fixture", stored{"ok"}.getBool(false), $stored)
+  let resumedPeer = call(nc, "agent", "agent_fork",
+    %*{"source": source, "cwd": root}, 90_000)
+  let resumedPeerId = resumedPeer{"sessionId"}.getStr("")
+  check("peer fork reports the latest source ID and skipped records",
+        resumedPeerId.startsWith("conv-") and
+        resumedPeer{"fork"}{"uptoId"}.getStr("") == source & ":000012" and
+        resumedPeer{"fork"}{"copied"}.getInt(-1) == 6 and
+        resumedPeer{"fork"}{"skipped"}.getInt(-1) == 6, $resumedPeer)
+  if resumedPeerId.len > 0:
+    var texts: seq[string]
+    for message in msgs(resumedPeerId):
+      texts.add(message{"value"}{"content"}.getStr(""))
+    check("peer contains only completed replayable turns, in order",
+          texts == @["before the crash", "before reply",
+                     "[wake] background work settled", "awake",
+                     "investigate install", "INSTALL FINDINGS"], $texts)
+    check("parent still holds the original interrupted history",
+          msgs(source).len == records.len and
+          ($msgs(source)).contains("FRKDANGLING"))
 
   # =========================================================================
   # 4. fail-closed budgets (frk-main stage 8 = maxChars, 10 = fork+session)

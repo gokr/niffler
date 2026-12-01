@@ -108,10 +108,18 @@ not every automatically discovered sibling checkout.
 - Under `compat`, arbitrary host reads remain possible except explicitly masked
   paths. It is **not** a workspace-only filesystem view or chroot; that is what
   `strict` gives you, and only for `bash`.
-- The **filesystem tools are not governed by a conversation policy**: `read`,
-  `grep`/`files`, `edit`, `write` and their siblings still act under the
-  workspace set plus the operator masks. This is why status readbacks keep
-  saying `enforced: false`.
+- The **filesystem tools are now governed by a conversation policy** for the
+  tools that declare `x-harness.sandbox` — `read`, `edit`, `write`,
+  `replace_across`, `undo_last_edit`, `grep` and `files` decide every open and
+  create through `sdk/niffler/fsgate.nim` (canonical-path roots, read/write
+  split, deny basenames, fail-closed on an unreadable policy, and traversal
+  filtering for searches). Every OTHER reader — `git`, `lsp`, `repomap`, MCP
+  servers, the builder — still acts under the workspace set plus the operator
+  masks, which is why status readbacks keep saying `enforced: false` for the
+  conversation as a whole and name the enforcing halves in `seams`.
+- Read-only policy roots are honored by the launcher as `--ro-allow` (a read
+  bind, never a writable one); a read-only root overlapping a writable one
+  refuses, because the writable bind would shadow it.
 - Background calls refuse until startup evidence and lifecycle integrate with
   the processes component. Benchmark container-map combination also refuses.
 - Requested masks refuse under Landlock; a degraded backend must never silently

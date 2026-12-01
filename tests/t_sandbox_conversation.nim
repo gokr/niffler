@@ -125,6 +125,17 @@ proc main() =
         $afterEnable)
   let rev1 = afterEnable{"sandbox"}{"rev"}.getInt(0)
   check("the policy carries a revision", rev1 > 0, $afterEnable)
+  # `enforced: false` answers the WHOLE-CONVERSATION question and stays false.
+  # `seams` answers the narrower one a reader actually needs — which halves act
+  # on the policy — because since issue #91 item 3 a confined read IS confined
+  # and a reader that stopped at the top-level flag would conclude otherwise.
+  check("the readback names the enforcing halves",
+        afterEnable{"sandbox"}{"seams"}{"filesystem"}.getStr("") == "enforced" and
+        afterEnable{"sandbox"}{"seams"}{"shell"}.getStr("") == "enforced",
+        $afterEnable)
+  check("the file-tool seam is reported off while the policy is off",
+        defaultStatus{"sandbox"}{"seams"}{"filesystem"}.getStr("") == "off",
+        $defaultStatus)
   let staleAbsent = call(nc, "core", "session",
     %*{"sessionId": a, "sandbox": {"enabled": false, "expectRev": 0}}, 20_000)
   check("a stale absent revision cannot overwrite an existing policy",

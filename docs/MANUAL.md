@@ -70,7 +70,7 @@ A one-file index of every shipped capability (not a reference) is
 | `var/models/`, `var/processes/`, `var/repomap-tags/`, `var/fetch/` | component state: the models.dev catalog cache, background-process records, the repomap tag cache, spilled fetch bodies |
 | `var/nats-pid` | pid of the bus core spawned (crash cleanup only — a live core stops its own bus on exit) |
 | `var/build/` | source files of agent-built components (builder's scratch dir): one `<name>.nim` for Nim, a whole project directory for Go and TypeScript (`go.mod`, `package.json`/`tsconfig.json`, `node_modules/`, `dist/`). It is the **only** copy of an agent-built component's source — the persisted `component` record carries none, so `make clean` preserves this directory (but removes its compiled binaries) |
-| `var/nimcache/`, `nimcache/` | compiler caches; `make clean` removes only these and `var/bin/`, preserving all other runtime state, benchmark results, logs, plugins and agent-built sources |
+| `var/nimcache/`, `nimcache/` | compiler caches; `make clean` removes these caches and Make-owned binaries, not plugin binaries, preserving all other runtime state, benchmark results, logs, plugins and agent-built sources |
 
 ### Shipped components
 
@@ -1404,12 +1404,42 @@ namespace, so `bwrap` on `PATH` says nothing about whether it works — and the
 launcher writes per-launch status the tool can report. Availability is not
 attestation of enforcement for any particular launch.
 
-What it is not: a workspace-only filesystem view or a chroot. Arbitrary host
-**reads** remain possible except for paths you mask, and the command runs as you
-with your session's authority inside that view. A guarded `run_in_background`
-call is refused rather than run unguarded (process containment on the background
-path is not implemented), and the guard cannot be combined with the benchmark
-container map (`NIF_BASH_SANDBOX_MAP`). Seatbelt (macOS) is **not implemented**.
+What it is not: a workspace-only filesystem view or a chroot. Under `compat`
+arbitrary host **reads** remain possible except for paths you mask, and the
+command runs as you with your session's authority inside that view. A guarded
+`run_in_background` call is refused rather than run unguarded (process
+containment on the background path is not implemented), and the guard cannot be
+combined with the benchmark container map (`NIF_BASH_SANDBOX_MAP`). Seatbelt
+(macOS) is **not implemented**.
+
+### Conversation sandbox policy (`session {sandbox}`)
+
+Separately from the operator env guard, a HUMAN can enable a per-conversation
+policy (`session {sandbox: {enabled, addRead, addWrite, remove, expectRev}}`); a
+subagent inherits it at birth and can never widen or disable it. When it is
+enabled, TWO seams act on it:
+
+- **the shell guard** — any foreground `bash` call is launched through the
+  launcher with strict reach, the policy's write roots writable, its read-only
+  roots bound read-only (`--ro-allow`), and its deny basenames masked.
+- **the in-process file tools** — `read`, `edit`, `write`, `replace_across`,
+  `undo_last_edit`, `grep` and `files` declare `x-harness.sandbox` and decide
+  every open and create through one shared gate (`sdk/niffler/fsgate.nim`): a
+  path must resolve inside the read roots to be read and the write roots to be
+  written, an exact deny basename is hidden anywhere inside them, and an
+  unreadable policy refuses everything rather than falling open. `grep`/`files`
+  also refuse a search root outside the roots and filter returned lines, since a
+  traversal can reach files no argument names. A refusal arrives as a normal tool
+  error beginning `[E_SANDBOX]` that names the policy, so it is reported rather
+  than retried.
+
+Everything else keeps its existing reach: `git`, `lsp`, `repomap`, MCP servers
+and the builder are not yet governed by the policy, and no kernel boundary is
+claimed — this is the tools' own reach, checked on resolved paths before the
+open, so it is a boundary against mistakes and ordinary probing rather than a
+race-proof one. `session` status therefore still reports `enforced: false` for
+the conversation as a whole and names the enforcing halves in
+`seams {filesystem, shell}`.
 
 `bash_sandbox_status` (on demand, read-effect) reports whether the guard is
 configured, which backend the host can actually enforce and why, and repeats the
@@ -5445,8 +5475,8 @@ arguments…}` — approval-gated, like every `spawn`.
 ## Recovery
 
 `var/` contains durable store and benchmark data alongside build output.
-`make clean` deletes only `var/bin/`, `var/nimcache/` and `nimcache/`;
-never delete `var/` wholesale; and a `store` that
+`make clean` deletes only Make-owned binaries and compiler caches; plugin
+binaries stay in `var/bin/`. Never delete `var/` wholesale. A `store` that
 refuses to start means another process still holds the lock
 (`var/store.db.lock`), not a stale file: `make down`
 or kill the stale store and the kernel releases it. If the agent
@@ -5512,6 +5542,7 @@ only a subset — this table is the complete list):
 | `contextreceipt` | `<convId>:<requestId>` | the request-scoped receipt of an overflow-recovery attempt, written before it is spent and updated with the outcome |
 | `compaction_input` | `<convId>:<attemptId>` | the paged pre-compaction snapshot the compaction component verifies and the runner commits from (pages are `<id>:p<idx>`). Transient: deleted as soon as the attempt settles, and pages orphaned by a crashed or timed-out attempt are swept after 600 s — nothing may treat it as durable (only `context_projection` is) |
 | `toolpairrepair` | `<convId>` | the durable record of tool-call pairing repairs: `{appliedThrough, count, firstAt, at, repaired: [{action: "synthesized"|"dropped", callId?, id?, toolCallId?, name?, assistant?, at}]}`. Written when a load had to repair the projection (a tool result that never reached the store, or one answering a call that is gone); a canonical append the store does not confirm stops the turn instead of being recorded after the fact. Merged by call id / message id, so re-deriving the repair adds nothing; canonical history is never rewritten. Reported by `context_status` as `toolPairRepair` (see [WIRE.md](WIRE.md#tool-call-pairing-repaired-projections)) |
+| `toolintent` | `<convId>:<turnId>:<callId>` | one IN-FLIGHT tool call: `{conversationId, turnId, callId, tool, component, argsDigest, replay, startedAt}`, written immediately before the call is published and deleted once its result is committed (or, at the next load, once its fate is reported). Its presence is PROOF the call was dispatched — the load-time tool-pair repair uses it to say "this call may already have run" instead of warning generically, and the tool's `x-harness.replay` answer decides whether re-issuing is described as harmless. Its absence is not proof of the opposite (the write is best-effort). Best-effort, never fails a turn, swept with the conversation; reported by `context_status` as `dispatchIntents` (see [WIRE.md](WIRE.md#tool-dispatch-records-toolintent)) |
 | `context_projection` | `<convId>` | one document per conversation — the committed context projection (`version`, `generation`, `canonicalHigh`, `renderer`, the normalized `checkpoint`, the durable `covered` canonical range, the `retained` ids, `prunes`, `measurements`, `provenance`) a runner reuses after compaction. Written once with `expectRev` on the previous generation; it is the source of truth a restart rebuilds the provider view from, and the recall resolver reads its `checkpoint`/`generation` when a notice names a `checkpoint` ref |
 | `spill` | `<convId>:<n>` | an oversized tool result promoted out of the context window, addressable with `context_recall {"ref": {"source": "spill", "id": "…"}}`. Promotion is best-effort at append time (a failure keeps the temp-file pointer and adds no ref); a missing, empty or malformed spill document is refused loudly instead of answered as an empty success, and the prune gate re-verifies the document before pruning, so a broken spill can never cost the last copy |
 | `attachment` | `<messageId>:a<i>` | one image's METADATA (message id, MIME, dimensions, original name) — deliberately pixel-free, because a `list` page of this kind is how attachments are enumerated and a page carrying pixels exceeds the bus payload limit after two images. Written before the message that refs it; the message id is a user turn's when a human dropped the image and a TOOL message's when a tool returned it (see [Images](#images-dropped-and-tool-produced)). Swept by `conversation_delete` |
@@ -5726,7 +5757,7 @@ make doctor         # check prerequisites
 make ram            # RAM of running stacks (harness + components + nats + clients)
 make down-here      # stop this checkout's harness, components and spawned bus
                     # only — bench worktrees and other clones survive
-make clean          # remove only var/bin/, var/nimcache/, nimcache/; preserve data
+make clean          # remove Make-owned binaries and caches; preserve plugins and data
 ```
 
 - **Headless service mode** (no tty, for UIs/automation):

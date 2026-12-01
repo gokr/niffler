@@ -158,7 +158,7 @@ install_tui_plugin() {
   # right after the install; approval enforcement is untouched at runtime.
   log "installing the niffler-tui plugin via an isolated harness boot ..."
   mkdir -p "$ROOT/var/logs"
-  NIF_NATS_URL='' NIF_NATS_SPAWN=1 NIF_AUTO_APPROVE=1 \
+  NIF_ROOT="$ROOT" NIF_NATS_URL='' NIF_NATS_SPAWN=1 NIF_AUTO_APPROVE=1 \
     "$ROOT/var/bin/niffler" </dev/null >>"$ROOT/var/logs/core.log" 2>&1 &
   DANCE_PID=$!
   trap cleanup_dance EXIT
@@ -171,8 +171,10 @@ install_tui_plugin() {
   local boot_s="${NIF_BOOT_TIMEOUT_S:-300}"
   local ok="" start=$SECONDS nextNote=30 tries=$boot_s
   for _ in $(seq 1 "$tries"); do
+    kill -0 "$DANCE_PID" 2>/dev/null || break
     if [ -f "$DANCE_URL_FILE" ] && \
-       NIF_NATS_URL="$(cat "$DANCE_URL_FILE")" "$ROOT/var/bin/cli" catalog >/dev/null 2>&1; then
+       NIF_ROOT="$ROOT" NIF_NATS_URL="$(cat "$DANCE_URL_FILE")" \
+       "$ROOT/var/bin/cli" wait plugins 1 >/dev/null 2>&1; then
       ok=1; break
     fi
     if [ $(( SECONDS - start )) -ge "$nextNote" ]; then
@@ -187,8 +189,9 @@ install_tui_plugin() {
     warn "if the log ends abruptly, suspect the OOM killer on a small VM:"
     warn "  free -h; dmesg -T | grep -i -E 'oom|killed process' | tail"
     warn "if it mentions a store lock or a live bus, a previous harness is still around:"
-    warn "  make down   (or make down-here), then re-run"
-    die "harness did not come up — see $ROOT/var/logs/core.log"
+    warn "  make stop from this checkout, then re-run"
+    warn "if core reports an untrusted home, review and trust this checkout before retrying"
+    die "plugins component did not become ready — see $ROOT/var/logs/core.log"
   fi
 
   # First try a plain install. A record whose checkout is still there makes
@@ -197,10 +200,10 @@ install_tui_plugin() {
   # path replaces a missing interactive binary without a reinstall.
   local tui_url
   tui_url="$(cat "$DANCE_URL_FILE")"
-  if NIF_NATS_URL="$tui_url" "$ROOT/var/bin/cli" install \
+  if NIF_ROOT="$ROOT" NIF_NATS_URL="$tui_url" "$ROOT/var/bin/cli" install \
        --timeout:600 gokr/niffler-tui; then
     log "niffler-tui plugin installed"
-  elif NIF_NATS_URL="$tui_url" "$ROOT/var/bin/cli" call plugin_update \
+  elif NIF_ROOT="$ROOT" NIF_NATS_URL="$tui_url" "$ROOT/var/bin/cli" call plugin_update \
          '{"package":"niffler-tui"}'; then
     log "niffler-tui plugin updated (existing install refreshed)"
   else
