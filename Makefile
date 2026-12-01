@@ -356,6 +356,9 @@ var/bin/recall: components/recall/main.nim $(SDK_NIM) $(NIM_CONF) | var/bin
 var/bin/memory: components/memory/main.nim $(SDK_NIM) $(NIM_CONF) | var/bin
 	$(BUILD_WRAP) nim c --hints:off $(NIMFLAGS) --path:sdk -o:$@ components/memory/main.nim
 
+var/bin/goal: components/goal/main.nim $(SDK_NIM) $(NIM_CONF) | var/bin
+	$(BUILD_WRAP) nim c --hints:off $(NIMFLAGS) --path:sdk -o:$@ components/goal/main.nim
+
 var/bin/compaction: components/compaction/main.nim $(SDK_NIM) $(NIM_CONF) | var/bin
 	$(BUILD_WRAP) nim c --hints:off $(NIMFLAGS) --path:sdk -o:$@ components/compaction/main.nim
 
@@ -441,7 +444,7 @@ SHIPPED_BINS := var/bin/niffler var/bin/session var/bin/store-sqlite var/bin/sto
 	var/bin/observe var/bin/logfile var/bin/console \
 	var/bin/cli var/bin/llm-openai var/bin/models var/bin/provider var/bin/llm \
 	var/bin/agent var/bin/expert var/bin/fabric var/bin/fabric-exec var/bin/systemprompt \
-	var/bin/recall var/bin/memory var/bin/compaction \
+	var/bin/recall var/bin/memory var/bin/goal var/bin/compaction \
 	var/bin/hooks var/bin/nats-server \
 	var/bin/mcp var/bin/mcp-bridge
 
@@ -817,6 +820,11 @@ test-sandbox: build var/bin/test_t_sandbox var/bin/niffler-sandbox
 	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" NIF_SANDBOX_ALLOW_DEGRADED=1 ./var/bin/test_t_sandbox
 # Filesystem-tool confinement (issue #91 item 3): the pure reach-gate decision
 # plus the real edit/grep components refusing what the policy excludes.
+# The durable objective record (issue #52): the record survives compaction by
+# being CITED, not paraphrased.
+test-goal: build var/bin/test_t_goal_record_unit var/bin/test_t_goal var/bin/goal var/bin/compaction var/bin/fixture-mock-llm var/bin/fixture-compaction
+	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_goal_record_unit
+	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_goal
 test-fsgate: build var/bin/test_t_fsgate_unit
 	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_fsgate_unit
 test-fstools: build var/bin/test_t_sandbox_fstools var/bin/edit var/bin/grep var/bin/store-sqlite

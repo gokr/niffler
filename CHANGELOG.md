@@ -8,6 +8,27 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A durable objective record, so compaction cites the goal instead of
+  paraphrasing it** (issue #52). A checkpoint is a model's summary of history;
+  summarize a summary three times and each pass is faithful to the previous
+  summary rather than to the original request, so the objective drifts — and
+  nothing could detect it, because there was no authoritative copy. The `goal`
+  component now owns one record per conversation (`kind: goal`,
+  `<convId>:current` plus an append-only revision history) holding the
+  objective in the user's words, its constraints, its acceptance criteria and
+  its status. The record is **declared, never inferred**: the model proposes it
+  through `goal_set`/`goal_update`, a human corrects it — and a model may NOT
+  overwrite a record a human corrected, which is the rule that makes a
+  correction survive. Compare-and-set applies to every writer.
+  It enters a conversation as **appended history** (a `role: user` message with
+  a revision/digest marker), never as a change to the frozen prefix, so a goal
+  revision costs no prompt-cache rebuild. After a compaction or trim the record
+  is re-stated **verbatim**, and the compactor is handed the objective to copy
+  into the checkpoint's own field — so a summary can report progress against the
+  goal without ever restating it. Also useful without compaction: `trimTurns`
+  drops whole user requests today. Optional by design — a missing `goal`
+  component costs the mechanism, never a turn.
+
 - **A conversation's sandbox policy now governs the file tools, not just
   `bash`** (issue #91 item 3). `read`, `edit`, `write`, `replace_across`,
   `undo_last_edit`, `grep` and `files` declare `x-harness.sandbox`, so dispatch

@@ -631,7 +631,9 @@ Cheap, measured, and independent — each rides along any week of the above.
 | **Semantic refactor through LSP** (BACKLOG) | two real defects where a rename rewrote JSON keys and missed call sites | ~5 days |
 
 Deferred on purpose, so this plan is not read as a wish list: goal/loop
-autonomy, memory retrieval beyond what shipped pending real-use evidence,
+autonomy (the OBJECTIVE RECORD shipped as issue #52; what stays deferred is
+autonomous looping driven by it), memory retrieval beyond what shipped pending
+real-use evidence,
 checkpoints and rewind, ACP endpoint, MCP per-conversation scoping, OS keyring,
 team/mailbox. Memory's text recall, semantic retrieval, settings domain and
 visibility records are implemented; its outstanding item is validation and

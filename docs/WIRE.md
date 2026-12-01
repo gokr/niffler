@@ -2269,6 +2269,78 @@ messages, `rank` orders by relevance, `snippet` marks the matched span.
   below the harness's 8MiB. A publish over the cap fails and reports the
   size against the server's `max_payload`.
 
+## The objective record (`goal`)
+
+A compaction checkpoint is a **model's paraphrase** of history. Summarize a
+summary three times and each pass is faithful to the previous summary rather
+than to the original request: the objective drifts, and nothing can detect it,
+because there is no authoritative copy to compare against. The same loss
+happens without compaction — `trimTurns` drops whole user requests.
+
+So the objective is kept outside the summarized span, in one record per
+conversation (component `goal`, store kind `goal`):
+
+```
+id  <convId>:current                    the record
+id  <convId>:rev<6-digit>               append-only revision history
+{version, objective, constraints[], acceptance[], status,
+ revision, updatedAt, updatedBy: "model"|"user"}
+```
+
+Status is `active` (or `paused`, which still governs) / `done` / `abandoned`.
+Nothing is inferred: the record is **declared**, never derived from the
+transcript. It is also not enforcement — a missing or broken `goal` component
+costs the mechanism, never a turn.
+
+### Who may write
+
+The model writes through `goal_set` / `goal_update` (both `onDemand`, so they
+never weigh the frozen toolset); a human writes through `goal_clear` and the UI.
+Two rules, in `sdk/niffler/goalrecord.nim:writeVerdict` so no caller re-derives
+them:
+
+- **a model never overwrites a record a human corrected.** The record says who
+  wrote it, and a model write against a `updatedBy: "user"` record is
+  `refused` — the human's correction stands until the human changes it. A model
+  may still *propose* a different objective in its reply.
+- **compare-and-set applies to every writer.** `baseRevision` from
+  `goal_status`: a base that moved is `refused`, not a silent last-writer-wins.
+
+An amendment never erases: omitted fields are unchanged, so adding a constraint
+cannot drop an acceptance criterion.
+
+### How it enters a conversation
+
+Three ways, all **history** and none of them a prefix change:
+
+1. the record is appended as a `role: user` message carrying a
+   `{revision, digest, baseline}` marker when a revision the conversation has
+   not seen is current (`drainGoal`, at a turn boundary);
+2. after a compaction or trim, the record is **restated verbatim**
+   (`baseline: true`) — the shape that says why the model is seeing it again.
+   This is the property the feature exists for: a summary cannot drift the
+   objective if the objective is re-stated from its own record;
+3. a record that stops governing renders an explicit `CLEARED` notice, never
+   silence — silence leaves the previous block standing in the model's mind.
+
+The runner derives which block is owed from the projection itself (newest
+`goal` marker vs the current record's digest), so a resumed runner reaches the
+same answer with nothing extra persisted. An unchanged objective is never
+re-appended: repeating it every turn would be a pure token tax.
+
+**Prompt-cache effect: appended history, never the frozen prefix.** A goal
+revision changes the request TAIL, so it must not emit `reset:*` — tested in
+`tests/t_goal.nim`.
+
+### What compaction gets
+
+The runner passes the record's raw objective to the compactor
+(`request.goal {text, authoritative: true, revision}`) and the component's
+instruction tells it to **copy that field word for word** and summarize the span
+as *progress against it*. The checkpoint's own `objective` therefore comes from
+the record, never from a reading of the messages it summarized; a compactor with
+no goal supplied behaves exactly as before.
+
 ## Tool-call pairing (repaired projections)
 
 Strict providers re-validate tool-call pairing on **every** request: each entry
