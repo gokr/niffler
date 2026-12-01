@@ -441,11 +441,20 @@ notice text. Positive failure counts also add top-level `compactFailures` and
 
 `toolPairRepair` is null or the conversation's durable tool-pairing ledger
 `{appliedThrough,count,firstAt,at,repaired:[{action:"synthesized"|"dropped",
-callId?,id?,toolCallId?,name?,assistant?,at}]}` (store kind
+callId?,id?,toolCallId?,name?,assistant?,at,dispatched?,replay?}]}` (store kind
 `toolpairrepair`, id = the conversation id). It records what a load-time repair
 had to do because stored history lost a record — see "Tool-call pairing
 (repaired projections)" below. `count` is the ledger length; `appliedThrough` is the highest
-canonical sequence the repair had verified when it was last written.
+canonical sequence the repair had verified when it was last written. A
+synthesized entry carries `dispatched:true` and that tool's `replay` value when
+a surviving `toolintent` record proved the call was issued.
+
+`dispatchIntents` is the conversation's surviving `toolintent` records keyed by
+call id — `{callId: {tool, replay, component}}` — for calls that were
+dispatched and whose fate this load has not settled (see "Tool dispatch records"
+below). It is the evidence behind a synthesized result's "was dispatched"
+wording; an empty object means none survived. A failed listing adds
+`dispatchIntentsError` instead and is not proof no record exists.
 
 `retainedSnapshots` lists compaction-input metadata
 `{id,trigger,createdAt,canonicalHigh,bytes}` without page contents. Inputs may
@@ -1862,7 +1871,8 @@ keys:
   and the replay answer are woven into that text, so the model is told whether
   repeating the call is expected to be harmless or may duplicate work it
   already did. Read-effect tools that observe and never mutate (`read`, `grep`,
-  `files`, core's `discover`/`context_status`/`activity_list`) declare it;
+  `files`, core's `discover`/`context_status`/`activity_list`/`admission_get`)
+  declare it;
   every mutation is left undeclared, which is the pessimistic default. It is
   deliberately NOT `derivable`: re-obtaining a RESULT and re-issuing an EFFECT
   are different questions, and a tool whose result cannot be reconstructed
