@@ -216,9 +216,13 @@ Stated plainly so the two-layer model is not mistaken for "nothing is ever
 lost":
 
 - **A checkpoint can drift.** It is a model-written summary of the objective,
-  and there is no authoritative goal record for it to cite across generations
-  ([research/COMPACTION.md §11](research/COMPACTION.md)). The "never promote a
-  guess into completed work" rule bounds the damage; it does not remove it.
+  and without the optional `goal` component there is no authoritative record for
+  it to cite across generations ([research/COMPACTION.md §11](research/COMPACTION.md)).
+  With `goal` present, the runner supplies the record's raw objective and the
+  checkpoint's own `objective` is copied from it word for word
+  ([WIRE.md](WIRE.md#the-objective-record-goal)), so a summary cannot drift it;
+  the "never promote a guess into completed work" rule still bounds the progress
+  narrative.
 - **`mode: search` is a substring scan, not ranked retrieval.** The SQLite
   engine's FTS5 index is the natural substrate for BM25 session query, but that
   remains tracked, not shipped.
