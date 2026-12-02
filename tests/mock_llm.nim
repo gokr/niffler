@@ -437,17 +437,31 @@ proc(c: Component, args: JsonNode): JsonNode =
         let spec = script[min(served, script.len - 1)]
         var calls = newJArray()
         let batch = spec{"calls"}
+        # Accept BOTH `arguments` and `args` for a scripted call, and default a
+        # missing one to {} rather than serializing nil.
+        #
+        # `$(nil)` does not produce "null": it raises a nil storage access and
+        # takes the WHOLE mock down (measured — a scripted fixture wrote `args`
+        # and every subsequent chat call answered
+        # "[component-exited] llm died while 'chat' was in flight"). A test
+        # fixture that can be killed by a spelling mistake costs more than the
+        # spelling, so the arguments are normalized here instead of trusted.
+        proc callArgs(node: JsonNode): JsonNode =
+          for key in ["arguments", "args"]:
+            let v = node{key}
+            if v != nil and v.kind == JObject: return v
+          newJObject()
         if batch != nil and batch.kind == JArray:
           var ci = 0
           for one in batch:
             calls.add(%*{"id": "c" & $served & "_" & $ci, "type": "function",
                          "function": {"name": one{"name"}.getStr("bash"),
-                                      "arguments": $(one{"arguments"})}})
+                                      "arguments": $callArgs(one)}})
             inc ci
         else:
           calls.add(%*{"id": "c" & $served, "type": "function",
                        "function": {"name": spec{"name"}.getStr("bash"),
-                                    "arguments": $(spec{"arguments"})}})
+                                    "arguments": $callArgs(spec)}})
         return %*{"content": "", "tool_calls": calls,
                   "model": "mock-model", "usage": roundUsage}
       return %*{"content": "",

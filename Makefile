@@ -820,6 +820,12 @@ test-sandbox: build var/bin/test_t_sandbox var/bin/niffler-sandbox
 	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" NIF_SANDBOX_ALLOW_DEGRADED=1 ./var/bin/test_t_sandbox
 # Filesystem-tool confinement (issue #91 item 3): the pure reach-gate decision
 # plus the real edit/grep components refusing what the policy excludes.
+# Host-adjudicated completion claims (issue #151): a subagent's citations are
+# checked against the receipts the host kept, and unverifiable ones are
+# DOWNGRADED (never a status change) with false_completions counted.
+test-evidence: build var/bin/test_t_evidence_unit var/bin/test_t_evidence var/bin/agent var/bin/fixture-mock-llm
+	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_evidence_unit
+	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_evidence
 # The durable objective record (issue #52): the record survives compaction by
 # being CITED, not paraphrased.
 test-goal: build var/bin/test_t_goal_record_unit var/bin/test_t_goal var/bin/goal var/bin/compaction var/bin/fixture-mock-llm var/bin/fixture-compaction

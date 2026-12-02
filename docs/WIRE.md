@@ -2269,6 +2269,77 @@ messages, `rank` orders by relevance, `snippet` marks the matched span.
   below the harness's 8MiB. A publish over the cap fails and reports the
   size against the server's `max_payload`.
 
+## Completion claims (`toolreceipt`, `false_completions`)
+
+A subagent settles with **prose**, and nothing checked it: `agent_run` /
+`agent_spawn` returned the child's final reply, the completion tap wrote it to
+the `agentjob` record, and the parent received a status, some prose and no
+corroboration — so a child reporting "ran the suite, all green" or "wrote
+`docs/WIRE.md`" was believed whether or not the host ever observed that command
+or that write.
+
+Two pieces close that, and the split matters: **core records observations, the
+`agent` component judges claims against them.**
+
+### Receipts (store kind `toolreceipt`)
+
+One document per settled tool call the host actually observed, id
+`<convId>:<turnId>:<callId>`:
+
+```
+{kind: "command"|"write", tool, path?, command?, ok, failedCmd?,
+ callId, turnId, effect, replay, at, error?}
+```
+
+- **Written at the settle point** in `commitToolItem`, beside the dispatch
+  intent record it replaces — that is the one moment both the resolved schema
+  (`effect`, `replay`) and the outcome are in hand.
+- **Kept, unlike `toolintent`.** An intent is a window marker deleted when the
+  result commits; a receipt is the durable answer to "did this child really run
+  that?", which must survive the transcript being summarized or trimmed away.
+- **Only what the adjudicator needs**, never the raw arguments: a receipt is
+  evidence for a reviewer, not a second transcript.
+- **Write-effect and command tools only.** A `read` receipt would let a child
+  corroborate a read it never did, and nothing reads one.
+- **Best-effort.** A store refusal never fails a working turn; absence then
+  reads as *cannot be checked*, never as *contradicted*.
+
+### Adjudication (`agent`)
+
+`sdk/niffler/evidence.nim` is the pure rule set (no store, no bus, no clock):
+which sentences are claims, which class each belongs to, and what the receipts
+make of it. Three rules, each because the opposite would be worse than saying
+nothing:
+
+1. **A verdict DOWNGRADES; it never raises a status.** An unverifiable claim
+   cannot turn `done` into `failed`. The ledger is an honest negative, not a
+   gate — a gate here could strand a turn on the settlement path.
+2. **Uncovered means UNVERIFIED, never verified.** A claim about a judgment has
+   no receipt class; reporting it as checked would be the same lie, inverted.
+3. **A child cannot corroborate itself.** A path its own tool surface could not
+   have written (per the job's frozen allowlist and `x-harness.effect`) makes a
+   claim unverified **by construction** — saying "contradicted" would be an
+   accusation the host cannot actually make.
+
+Verdicts are `corroborated` / `contradicted` / `unverified`, and the parent
+receives them **before** the child's prose, in that priority: adjudicated
+verdict first, then the summary. Every downgrade names the specific missing or
+contradicted receipt.
+
+`agent_status` re-derives the same verdict on demand, so a parent that drained
+the notice — or was idle past the wake budget — still gets the check.
+
+### `false_completions`
+
+The count of adjudicated claims a receipt **contradicted**, per job: durable on
+the `agentjob` record, carried on the settlement notice, and reachable through
+`agent_status`. It is the honest negative against which delegated work is read,
+and the counter an eval harness consumes.
+
+A **prose-only or advisory child settles byte-for-byte as before** — no `check`
+field, no count. Adjudication is an addition to the settlement payload, never a
+gate that could strand a turn or block the notice/wake path.
+
 ## The objective record (`goal`)
 
 A compaction checkpoint is a **model's paraphrase** of history. Summarize a

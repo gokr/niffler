@@ -37,6 +37,7 @@
 import std/[json, monotimes, os, sequtils, sets, strutils, tables, times]
 import natsnim
 import niffler/sdk
+import niffler/evidence
 import niffler/agentdefs
 import checkout
 
@@ -200,6 +201,53 @@ proc tryWake(c: Component, parent, noticeSummary: string) =
   let env = callEnvelope("session", args, c.name)
   c.publishCall("svc.core.call", env)
 
+proc adjudicateSettlement(c: Component; child, reply: string;
+                          jobValue: JsonNode): tuple[text: string,
+                                                     contradicted: int,
+                                                     checked: int] =
+  ## Check a child's completion claim against the receipts the HOST kept
+  ## (issue #151). Returns the rendered block, the contradicted count and how
+  ## many claims were actually checkable.
+  ##
+  ## Never raises: adjudication is an addition to the settlement payload, never
+  ## a gate. A store or parse failure leaves the settlement exactly as it was
+  ## before this feature existed, which is the issue's compatibility
+  ## requirement — a parent must not lose a settlement because the evidence
+  ## ledger was unavailable.
+  result = (text: "", contradicted: 0, checked: 0)
+  if child.len == 0 or reply.len == 0: return
+  var receipts: seq[Receipt] = @[]
+  try:
+    # The component's own store read (the SDK's), not core's helper: a receipt
+    # is a plain store document, and the kind is the contract between the two.
+    for item in c.storeListAll("toolreceipt", child & ":", timeoutMs = 5000):
+      let raw = item.value
+      if raw == nil or raw.kind != JObject: continue
+      try: receipts.add parseReceipt(raw)
+      except ValueError: discard   # a malformed row is not evidence
+  except CatchableError:
+    return
+  # What the child's own surface could reach. The job record carries the frozen
+  # allowlist; an unconstrained child (no list) could reach anything it could
+  # see, so both classes are possible. This is what keeps a "you never wrote
+  # that" verdict honest: a child with no write tool is UNVERIFIED, not lying.
+  var writeCapable = true
+  var commandCapable = true
+  let tools = jobValue{"tools"}
+  if tools != nil and tools.kind == JArray and tools.len > 0:
+    writeCapable = false
+    commandCapable = false
+    for t in tools:
+      let name = t.getStr("")
+      if name in ["edit", "write", "replace_across", "undo_last_edit"]:
+        writeCapable = true
+      if name in ["bash", "builder"]:
+        commandCapable = true
+  let verdict = adjudicate(reply, receipts, writeCapable, commandCapable)
+  result.text = renderAdjudication(verdict)
+  result.contradicted = verdict.contradicted
+  result.checked = verdict.checked
+
 proc emitNotice(c: Component, jobId, parent, child, status,
                 reply, error: string) =
   ## The single writer of a settlement notice.
@@ -221,6 +269,44 @@ proc emitNotice(c: Component, jobId, parent, child, status,
     notice["summary"] = %replySummary(reply, reply.len)
   if error.len > 0:
     notice["error"] = %error
+  # Adjudicate the claim BEFORE the parent sees it (issue #151). The order is
+  # the contract: adjudicated verdict first, then the child's prose. A parent
+  # that reads the summary and stops should already know what did not check out.
+  #
+  # A prose-only or advisory child produces no text here and settles exactly as
+  # it did before this feature existed — `notice["check"]` simply stays absent.
+  block:
+    var jobValue: JsonNode = nil
+    try: jobValue = c.storeGet("agentjob", jobId).value
+    except CatchableError: discard
+    let check = adjudicateSettlement(c, child, reply, jobValue)
+    if check.text.len > 0:
+      notice["check"] = %check.text
+      notice["checkCounts"] = %*{"contradicted": check.contradicted,
+                                 "checked": check.checked}
+      if check.contradicted > 0:
+        # `false_completions` — the honest negative against which delegated
+        # work is read (issue #151, and the counter an eval harness consumes).
+        notice["falseCompletions"] = %check.contradicted
+      # ALSO on the job record, which is the durable surface: the notice is a
+      # push the parent may never see (idle past the wake budget, or a client
+      # that drains nothing), while `agent_status` — and any later reader of
+      # the job — must still find the verdict. Merged, never rebuilt: a
+      # concurrent writer may have added fields since the read above.
+      var merged = jobValue
+      if merged == nil or merged.kind != JObject:
+        try: merged = c.storeGet("agentjob", jobId).value
+        except CatchableError: merged = nil
+      if merged != nil and merged.kind == JObject:
+        merged["check"] = %check.text
+        merged["checkCounts"] = %*{"contradicted": check.contradicted,
+                                   "checked": check.checked}
+        if check.contradicted > 0:
+          merged["falseCompletions"] = %check.contradicted
+        try:
+          discard c.storePut("agentjob", jobId, merged, timeoutMs = 5_000)
+        except CatchableError:
+          discard
   try:
     let seqNo = nextNoticeSeq(parent)
     let id = parent & ":" & align($seqNo, 6, '0')
@@ -1534,6 +1620,29 @@ discard comp.tool("agent_status", statusSchema,
       # the live catalog and the child transcript before it is reported
       let resolved = resolveStale(jobId, value)
       if resolved != nil: value = resolved
+      # The verdict is re-derived on demand (issue #151): a parent that drained
+      # the notice, or never saw it because it was idle past the wake budget,
+      # still gets the check — and the job record keeps `falseCompletions`, so
+      # the count is durable without a second writer.
+      block:
+        let child = value{"sessionId"}.getStr("")
+        let reply = value{"reply"}.getStr("")
+        if value{"check"}.getStr("").len == 0 and child.len > 0 and
+            reply.len > 0:
+          let check = adjudicateSettlement(c, child, reply, value)
+          if check.text.len > 0:
+            value["check"] = %check.text
+            value["checkCounts"] = %*{"contradicted": check.contradicted,
+                                      "checked": check.checked}
+            if check.contradicted > 0:
+              value["falseCompletions"] = %check.contradicted
+            if resolved == nil:
+              # Persist once, best-effort, so a later poll does not redo the
+              # work and the count survives this component's death.
+              try:
+                discard c.storePut("agentjob", jobId, value, timeoutMs = 5_000)
+              except CatchableError:
+                discard
       return okResult(value)
     except StoreNotFoundError:
       return errResult("unknown job '" & jobId & "'", code = "not-found")
