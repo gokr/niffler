@@ -172,6 +172,11 @@ harnesses — plus [MANUAL.md](MANUAL.md) "Context window" and the design record
 - Replaceable compaction seam (`NIF_COMPACTION_TOOL`): versioned contract,
   paged snapshots, candidate validation, strict-reduction check, atomic
   `expectRev` commit, runner-owned `checkpoint-v1` rendering.
+- Durable objective record (`goal` component): the objective, constraints and
+  acceptance criteria kept outside the summarized span, appended as history
+  (never a frozen-prefix rebuild), restated verbatim after compaction or trim,
+  and cited word-for-word in a checkpoint's `objective`; declared, never
+  inferred, and optional — its absence costs the citation, not the turn.
 - Explicit compaction outcomes — unavailable / failed / declined / invalid /
   stale — none of which silently degrades to lossy trim.
 - Durable context projection with generations and a trim watermark honored on
