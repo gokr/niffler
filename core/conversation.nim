@@ -2159,6 +2159,107 @@ proc drainMemory(ct: CoreTools, p: var Persister,
   if onEvent != nil:
     onEvent("memory", activity)
 
+proc goalBlockOwed(ct: CoreTools, p: Persister,
+                    messages: seq[JsonNode]):
+    tuple[owed: bool, baseline: bool, digest: string, revision: int,
+          text: string, governs: bool] =
+  ## Decide whether the conversation should see the objective record appended,
+  ## and in which shape. PURELY derived from the projection (issue #52
+  ## criterion 4): the history IS the state, exactly like the tool-pair repair
+  ## and the compaction ledger, so a resumed runner re-derives the same answer
+  ## without persisting anything extra.
+  ##
+  ## - the newest goal block still in the projection matches the current record
+  ##   → nothing is owed (no token tax on every turn);
+  ## - it matches a DIFFERENT revision → the objective moved, append the change;
+  ## - no goal block survives AND earlier history was reduced (a checkpoint or
+  ##   omission notice sits in the projection) → append the record VERBATIM as
+  ##   a baseline. This is the whole point: a summary cannot drift the
+  ##   objective if the objective is restated from its own record;
+  ## - no goal block and nothing was reduced → first appearance.
+  result.owed = false
+  result.baseline = false
+  let conv = p.convId
+  if conv.len == 0: return
+  # CHECK THE CATALOG FIRST — a local lookup, no round trip. Without this guard
+  # every turn paid a request/reply to a subject nobody serves when the goal
+  # component is absent (it is optional!), waiting out the full timeout. Ten
+  # contract tests with tight time budgets failed for exactly that reason, and
+  # the cost was invisible: a turn that is merely 4s slower looks like
+  # flakiness, not like this. A missing tool is the normal case, not an error.
+  if ct.cat.toolSchema("goal_context") == nil: return
+  let ctx = try:
+      ct.dispatchSubjectCall("svc.goal.call", "goal_context",
+        %*{"__session": {"session": conv}, "baseline": false}, 4000)
+    except CatchableError:
+      return
+  if ctx == nil or not ctx{"available"}.getBool(false): return
+  let currentDigest = ctx{"digest"}.getStr("")
+  let currentRev = ctx{"revision"}.getInt(0)
+  let text = ctx{"text"}.getStr("")
+  if text.len == 0: return
+  result.digest = currentDigest
+  result.revision = currentRev
+  result.text = text
+  result.governs = ctx{"governs"}.getBool(false)
+  # The newest block the conversation already holds, if any.
+  var seenDigest = ""
+  var seenRevision = 0
+  for i in countdown(messages.len - 1, 0):
+    let marker = messages[i]{"goal"}
+    if marker != nil and marker.kind == JObject:
+      seenDigest = marker{"digest"}.getStr("")
+      seenRevision = marker{"revision"}.getInt(0)
+      break
+  if seenDigest.len > 0 and seenDigest == currentDigest: return
+  var reduced = false
+  for n in p.nodes:
+    if n.source in {nsCheckpoint, nsNotice}:
+      reduced = true
+      break
+  result.owed = true
+  # The record is absent from a projection that HAS been reduced: restate it.
+  # A `changed` block would also be correct, but "restated because history was
+  # summarized" tells the model exactly why it is seeing the objective again,
+  # which is the difference between a reminder and a correction.
+  result.baseline = seenDigest.len == 0 and reduced
+  discard seenRevision
+
+proc drainGoal(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
+               onEvent: proc(kind: string, data: JsonNode) {.closure.}) =
+  ## Append the objective record as APPENDED HISTORY (issue #52 criterion 4/5).
+  ##
+  ## Never the frozen system prompt and never a `reset:*` rebuild: a goal
+  ## revision changes the request TAIL, so the cache prefix survives a change of
+  ## mind. The component decides what the record says; the runner decides when a
+  ## block is owed — the same split as the memory recall lane.
+  ##
+  ## A missing or broken goal component costs the mechanism, never the turn:
+  ## every failure here returns silently and the conversation proceeds with
+  ## today's behavior (criterion 6).
+  try:
+    let verdict = goalBlockOwed(ct, p, messages)
+    if not verdict.owed: return
+    var text = verdict.text
+    if verdict.baseline and ct.cat.toolSchema("goal_context") != nil:
+      # Re-fetch in the baseline shape so the block carries its own
+      # explanation. A second call is cheap (one store read) and it keeps ONE
+      # renderer authoritative for both shapes.
+      let ctx = ct.dispatchSubjectCall("svc.goal.call", "goal_context",
+        %*{"__session": {"session": p.convId}, "baseline": true}, 4000)
+      let rendered = ctx{"text"}.getStr("")
+      if rendered.len > 0: text = rendered
+    let marker = %*{"revision": verdict.revision, "digest": verdict.digest,
+                    "baseline": verdict.baseline, "governs": verdict.governs}
+    ctxAppend(p, messages,
+              %*{"role": "user", "content": text, "goal": marker})
+    if onEvent != nil:
+      onEvent("goal", %*{"sessionId": p.convId, "revision": verdict.revision,
+                         "baseline": verdict.baseline,
+                         "governs": verdict.governs})
+  except CatchableError:
+    discard
+
 func diagnosticMessage*(path, text: string, clean: bool): JsonNode =
   ## Display-only clean verdicts never enter the model projection.
   if clean: return nil
@@ -3377,6 +3478,32 @@ proc attemptCompaction*(ct: CoreTools, p: var Persister,
   }
   if provider.len > 0: request["provider"] = %provider
   if model.len > 0: request["model"] = %model
+  # The authoritative objective, for a compactor that can cite it (issue #52).
+  # Supplied from OUTSIDE the span being summarized — that is the whole point:
+  # a summarizer that only sees the covered messages can paraphrase the
+  # objective, and three generations of paraphrase is drift.
+  var goalObjective = ""
+  block:
+    # Local catalog check before the round trip — see drainGoal's note. A
+    # compaction is rare, but the same rule holds: never pay a timeout to
+    # discover an optional component is absent.
+    if ct.cat.toolSchema("goal_context") == nil: break
+    try:
+      let ctx = ct.dispatchSubjectCall("svc.goal.call", "goal_context",
+        %*{"__session": {"session": p.convId}, "baseline": false}, 4000)
+      if ctx != nil and ctx{"available"}.getBool(false) and
+          ctx{"governs"}.getBool(false):
+        # The RAW objective, not the rendered block: the checkpoint's own
+        # `objective` field must read as a goal ("make the importer tolerate
+        # malformed CSV"), not as an XML frame.
+        goalObjective = ctx{"objective"}.getStr("")
+        if goalObjective.len > 0:
+          request["goal"] = %*{"text": goalObjective, "authoritative": true,
+                               "revision": ctx{"revision"}.getInt(0)}
+    except CatchableError:
+      # A missing goal component costs the citation, never the compaction
+      # (issue #52 criterion 6).
+      discard
   var cand: JsonNode
   try:
     cand = ct.dispatchToolCall(cfg.tool, request, cfg.timeoutMs)
@@ -4011,6 +4138,7 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
     drainMap(ct, p, messages, onEvent)
     drainDiagnostics(ct, p, messages, onEvent)
     drainMemory(ct, p, messages, onEvent)
+    drainGoal(ct, p, messages, onEvent)
     discard drainAdvisories(ct, p, messages, onEvent, turnId)
     discard drainNotices(ct, p, messages, onEvent, turnId)
     # A conversation's direct schemas are immutable. New live capabilities
@@ -4044,6 +4172,7 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
         drainMap(ct, p, messages, onEvent)
         drainDiagnostics(ct, p, messages, onEvent)
         drainMemory(ct, p, messages, onEvent, force = true)
+        drainGoal(ct, p, messages, onEvent)
         discard drainAdvisories(ct, p, messages, onEvent, turnId)
         verdict = checkContext(p, messages, onEvent, turnId, toolTokens)
         if verdict.startsWith("pressure:") and
@@ -4249,6 +4378,7 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
               drainMap(ct, p, messages, onEvent)
               drainDiagnostics(ct, p, messages, onEvent)
               drainMemory(ct, p, messages, onEvent, force = true)
+              drainGoal(ct, p, messages, onEvent)
               discard drainAdvisories(ct, p, messages, onEvent, turnId)
               overflowVerdict =
                 checkContext(p, messages, onEvent, turnId, toolTokens)

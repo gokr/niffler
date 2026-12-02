@@ -441,11 +441,20 @@ notice text. Positive failure counts also add top-level `compactFailures` and
 
 `toolPairRepair` is null or the conversation's durable tool-pairing ledger
 `{appliedThrough,count,firstAt,at,repaired:[{action:"synthesized"|"dropped",
-callId?,id?,toolCallId?,name?,assistant?,at}]}` (store kind
+callId?,id?,toolCallId?,name?,assistant?,at,dispatched?,replay?}]}` (store kind
 `toolpairrepair`, id = the conversation id). It records what a load-time repair
 had to do because stored history lost a record — see "Tool-call pairing
 (repaired projections)" below. `count` is the ledger length; `appliedThrough` is the highest
-canonical sequence the repair had verified when it was last written.
+canonical sequence the repair had verified when it was last written. A
+synthesized entry carries `dispatched:true` and that tool's `replay` value when
+a surviving `toolintent` record proved the call was issued.
+
+`dispatchIntents` is the conversation's surviving `toolintent` records keyed by
+call id — `{callId: {tool, replay, component}}` — for calls that were
+dispatched and whose fate this load has not settled (see "Tool dispatch records"
+below). It is the evidence behind a synthesized result's "was dispatched"
+wording; an empty object means none survived. A failed listing adds
+`dispatchIntentsError` instead and is not proof no record exists.
 
 `retainedSnapshots` lists compaction-input metadata
 `{id,trigger,createdAt,canonicalHigh,bytes}` without page contents. Inputs may
@@ -1837,7 +1846,11 @@ keys:
   `""` for non-session callers) so the component can match
   `cancel.<component>` events against its in-flight work (see Cancellation).
   Carries no lease and does not fail closed, so a read-only tool may also use
-  it purely to learn its caller (`agent_list`, `agent_notices` do); core
+  it purely to learn its caller (`agent_list`, `agent_notices` do), and a
+  component may key per-conversation state by it — `skills`' `skill_load`
+  records each delivered body's digest under `<session>:<skill name>` so a
+  repeat answers `alreadyLoaded` instead of re-sending it, and `edit` keys its
+  undo/seen documents the same way. core
   overwrites any client-supplied `__session` for such tools at
   dispatch — the key is core-owned private context, never caller data.
 - `effect`: `"read"` or `"write"` (default) — how the fabric batch host
@@ -1865,7 +1878,8 @@ keys:
   and the replay answer are woven into that text, so the model is told whether
   repeating the call is expected to be harmless or may duplicate work it
   already did. Read-effect tools that observe and never mutate (`read`, `grep`,
-  `files`, core's `discover`/`context_status`/`activity_list`) declare it;
+  `files`, core's `discover`/`context_status`/`activity_list`/`admission_get`)
+  declare it;
   every mutation is left undeclared, which is the pessimistic default. It is
   deliberately NOT `derivable`: re-obtaining a RESULT and re-issuing an EFFECT
   are different questions, and a tool whose result cannot be reconstructed
@@ -2258,6 +2272,78 @@ messages, `rank` orders by relevance, `snippet` marks the matched span.
   Core also checks the connected bus's cap at boot and warns when it is
   below the harness's 8MiB. A publish over the cap fails and reports the
   size against the server's `max_payload`.
+
+## The objective record (`goal`)
+
+A compaction checkpoint is a **model's paraphrase** of history. Summarize a
+summary three times and each pass is faithful to the previous summary rather
+than to the original request: the objective drifts, and nothing can detect it,
+because there is no authoritative copy to compare against. The same loss
+happens without compaction — `trimTurns` drops whole user requests.
+
+So the objective is kept outside the summarized span, in one record per
+conversation (component `goal`, store kind `goal`):
+
+```
+id  <convId>:current                    the record
+id  <convId>:rev<6-digit>               append-only revision history
+{version, objective, constraints[], acceptance[], status,
+ revision, updatedAt, updatedBy: "model"|"user"}
+```
+
+Status is `active` (or `paused`, which still governs) / `done` / `abandoned`.
+Nothing is inferred: the record is **declared**, never derived from the
+transcript. It is also not enforcement — a missing or broken `goal` component
+costs the mechanism, never a turn.
+
+### Who may write
+
+The model writes through `goal_set` / `goal_update` (both `onDemand`, so they
+never weigh the frozen toolset); a human writes through `goal_clear` and the UI.
+Two rules, in `sdk/niffler/goalrecord.nim:writeVerdict` so no caller re-derives
+them:
+
+- **a model never overwrites a record a human corrected.** The record says who
+  wrote it, and a model write against a `updatedBy: "user"` record is
+  `refused` — the human's correction stands until the human changes it. A model
+  may still *propose* a different objective in its reply.
+- **compare-and-set applies to every writer.** `baseRevision` from
+  `goal_status`: a base that moved is `refused`, not a silent last-writer-wins.
+
+An amendment never erases: omitted fields are unchanged, so adding a constraint
+cannot drop an acceptance criterion.
+
+### How it enters a conversation
+
+Three ways, all **history** and none of them a prefix change:
+
+1. the record is appended as a `role: user` message carrying a
+   `{revision, digest, baseline}` marker when a revision the conversation has
+   not seen is current (`drainGoal`, at a turn boundary);
+2. after a compaction or trim, the record is **restated verbatim**
+   (`baseline: true`) — the shape that says why the model is seeing it again.
+   This is the property the feature exists for: a summary cannot drift the
+   objective if the objective is re-stated from its own record;
+3. a record that stops governing renders an explicit `CLEARED` notice, never
+   silence — silence leaves the previous block standing in the model's mind.
+
+The runner derives which block is owed from the projection itself (newest
+`goal` marker vs the current record's digest), so a resumed runner reaches the
+same answer with nothing extra persisted. An unchanged objective is never
+re-appended: repeating it every turn would be a pure token tax.
+
+**Prompt-cache effect: appended history, never the frozen prefix.** A goal
+revision changes the request TAIL, so it must not emit `reset:*` — tested in
+`tests/t_goal.nim`.
+
+### What compaction gets
+
+The runner passes the record's raw objective to the compactor
+(`request.goal {text, authoritative: true, revision}`) and the component's
+instruction tells it to **copy that field word for word** and summarize the span
+as *progress against it*. The checkpoint's own `objective` therefore comes from
+the record, never from a reading of the messages it summarized; a compactor with
+no goal supplied behaves exactly as before.
 
 ## Tool-call pairing (repaired projections)
 

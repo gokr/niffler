@@ -172,6 +172,11 @@ harnesses — plus [MANUAL.md](MANUAL.md) "Context window" and the design record
 - Replaceable compaction seam (`NIF_COMPACTION_TOOL`): versioned contract,
   paged snapshots, candidate validation, strict-reduction check, atomic
   `expectRev` commit, runner-owned `checkpoint-v1` rendering.
+- Durable objective record (`goal` component): the objective, constraints and
+  acceptance criteria kept outside the summarized span, appended as history
+  (never a frozen-prefix rebuild), restated verbatim after compaction or trim,
+  and cited word-for-word in a checkpoint's `objective`; declared, never
+  inferred, and optional — its absence costs the citation, not the turn.
 - Explicit compaction outcomes — unavailable / failed / declined / invalid /
   stale — none of which silently degrades to lossy trim.
 - Durable context projection with generations and a trim watermark honored on
@@ -319,7 +324,8 @@ See [MANUAL.md](MANUAL.md) "Shipped components" (the per-component reference).
 - `skills` — Agent Skills (SKILL.md) surfaces: list, online search, load,
   resources, audit (shadowing and invalid copies), git-based install and
   remove; four-source discovery order, compiled-in fallback, npx-skills
-  interop.
+  interop, and a per-conversation load ledger so a repeat `skill_load` answers
+  "already loaded" instead of re-dumping a body the conversation holds.
 - `systemprompt` — the replaceable conversation constitution, with the project
   context chain (override/AGENTS/CLAUDE per directory, ancestor walk, worktree
   shadow rule, lazy subtree loading, workspace tail), a prompt-slot seam

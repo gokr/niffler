@@ -100,6 +100,17 @@ components:
     required: false
     restart: on-failure
 
+  # The durable objective record (issue #52): what a conversation was ASKED to
+  # do, kept outside the summarized span so a compaction checkpoint cites it
+  # instead of paraphrasing it. Optional: without it, compaction falls back to
+  # today's checkpoint phrasing and no turn fails.
+  - name: goal
+    build: {lang: nim, src: components/goal/main.nim}
+    binary: var/bin/goal
+    autostart: true
+    required: false
+    restart: on-failure
+
   # Replaceable context summarizer (COMPACTION.md §4): the runner writes a
   # temporary verified snapshot and validates/commits the returned candidate.
   # This component owns only cut choice + summary quality and may be replaced

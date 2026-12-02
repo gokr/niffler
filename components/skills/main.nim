@@ -19,7 +19,10 @@
 ## component does not mutate any prompt; skill_load returns the full
 ## SKILL.md content into the conversation (the same mechanism opencode's
 ## skill tool uses). Resources (references/, scripts/, assets/) are pulled
-## on demand through skill_resource.
+## on demand through skill_resource. Delivery is recorded per conversation
+## (store kind `skill-load`), so a second skill_load of a skill the
+## conversation already holds answers with a short "already loaded" notice
+## instead of a byte-identical second copy of the body.
 ##
 ## Install clones a git repo (owner/name, URL, or file:// for local
 ## mirrors), finds its SKILL.md files and copies the chosen skill into a
@@ -31,7 +34,8 @@
 ## do write outside var/, so both carry x-harness.approval.
 
 import std/[algorithm, httpclient, json, os, sequtils, streams, strutils,
-            tables, uri]
+            tables, times, uri]
+import checksums/sha1
 import niffler/sdk
 import niffler/readscope
 import yaml
@@ -235,14 +239,122 @@ proc skillJson(s: Skill): JsonNode =
      "source": s.source, "dir": s.rootDir}
 
 # --------------------------------------------------------------------------
+# load ledger: what THIS conversation has already been handed
+#
+# Loading a skill is progressive disclosure through the tool result: the body
+# lands in history once. A second skill_load of the same name used to return
+# the whole body again — a byte-identical duplicate, a full cache read for
+# information the conversation already has, and an invitation to re-read a
+# guide it should be following instead. `skill_resource` has the same shape one
+# level down: pulling the same reference twice re-sends a file that is already
+# in the transcript.
+#
+# The ledger makes the repeat answer "you have it" instead. It is keyed by
+# (conversation, what was delivered) — the same shape as edit's undo/seen
+# records, for the same reasons (docs/MANUAL.md "The store"): one store
+# document per pair, so two conversations never see each other's loads, and
+# core's conversation_delete sweeps the kind with the conversation that owns
+# it.
+#
+# The record holds a DIGEST of the delivered text, not the text: the check is
+# "byte-identical", not "a skill of that name was loaded", so content that
+# changed on disk (an edit, a re-install, a different tree winning the name) is
+# served fresh instead of being dismissed as already loaded. That keeps the
+# answer honest in the one case where re-sending is correct.
+#
+# Failure is never the caller's problem: a store that is down or slow reads as
+# "never delivered" (the safe direction — the text is sent again, exactly as
+# before), and a failed write costs a duplicate, not a result.
+
+const
+  skillLoadKind = "skill-load"
+    ## Store kind; id = "<sessionId>:<key>", where the key is the skill name
+    ## for a skill body and "<skill>:<resource path>" for a resource. Core's
+    ## conversation_delete sweeps this kind by the session prefix.
+  skillLoadStoreTimeoutMs = 1000
+    ## Budget for a ledger read that decides whether to send a body. A timeout
+    ## reads as "never delivered", so an unreachable store costs a duplicate —
+    ## never a result — and this stays short enough that a degraded harness does
+    ## not pay a visible stall per load.
+  skillLoadListTimeoutMs = 300
+    ## Budget for the catalogue's marking read (skill_list / skill_resources).
+    ## Purely advisory: a timeout leaves the entries unmarked, which is the
+    ## pre-existing shape of the answer.
+  skillLoadMarkTimeoutMs = 5000
+
+proc resKey(skillName, relPath: string): string = skillName & ":" & relPath
+
+proc resKeyPrefix(skillName: string): string = skillName & ":"
+
+proc loadDocId(session, key: string): string = session & ":" & key
+
+proc deliveryDigest(content: string): string =
+  ## The digest of what is actually DELIVERED. skill_load truncates a body over
+  ## MaxContentBytes, so the ledger must compare what the conversation
+  ## received — hashing the full file would make a huge skill permanently
+  ## "not yet loaded" to the catalogue and "loaded" to the load.
+  if content.len > MaxContentBytes:
+    $secureHash(content[0 ..< MaxContentBytes])
+  else:
+    $secureHash(content)
+
+proc loadedDigests(session: string, prefix: string): Table[string, string] =
+  ## key -> digest for every recorded delivery of this conversation, ONE store
+  ## list rather than one read per candidate: the catalogue marks a whole skill
+  ## list with a single hop (and no hop at all without a conversation, or when
+  ## the store cannot answer — an unmarked catalogue still lists, it just does
+  ## not claim to know).
+  if session.len == 0: return
+  try:
+    for item in comp.storeListAll(skillLoadKind, loadDocId(session, ""),
+                                  200, skillLoadListTimeoutMs):
+      # An id shorter than the prefix cannot be one of ours; slicing it would
+      # raise IndexDefect, which is NOT a CatchableError and would take the
+      # whole handler down instead of leaving the entry unmarked.
+      if item.id.len <= session.len + 1: continue
+      let key = item.id[(session.len + 1) .. ^1]
+      if key.len == 0 or not key.startsWith(prefix): continue
+      result[key] = item.value{"digest"}.getStr("")
+  except CatchableError:
+    discard
+
+proc deliveredDigest(session, key: string): string =
+  ## The digest of the text this conversation was served for `key`, or "" when
+  ## it was never served (or the store could not answer).
+  if session.len == 0 or key.len == 0: return ""
+  try:
+    let item = comp.storeGet(skillLoadKind, loadDocId(session, key),
+                             skillLoadStoreTimeoutMs)
+    return item.value{"digest"}.getStr("")
+  except CatchableError:
+    ""
+
+proc markDelivered(session, key, digest: string, bytes: int, value: JsonNode) =
+  ## Record the delivery. Best-effort and idempotent (a re-delivery overwrite
+  ## just refreshes the digest); a direct bus caller with no conversation is
+  ## not tracked at all.
+  if session.len == 0: return
+  var doc = value
+  doc["digest"] = %digest
+  doc["bytes"] = %bytes
+  doc["loadedAt"] = %epochTime()
+  try:
+    discard comp.storePut(skillLoadKind, loadDocId(session, key), doc,
+                          timeoutMs = skillLoadMarkTimeoutMs)
+  except CatchableError:
+    discard
+
+# --------------------------------------------------------------------------
 # discovery tools
 
-comp.tool(%*{"onDemand": true}):
+comp.tool(%*{"onDemand": true, "sessionId": true}):
   proc skill_list(query: string = "", source: string = ""): JsonNode =
     ## List workflow/strategy guides from the conversation workspace's
     ## .agents/skills, ~/.agents/skills, then bundled skills (compiled fallback
     ## when no disk tree exists). First matching name wins. Use before a class
     ## of work, then skill_load the match; for Niffler questions query "niffler".
+    ## Each entry reports `loaded: true` when this conversation already holds
+    ## that exact body — do not skill_load one of those, follow it.
     ## - query: substring filter over name, description and tags
     ## - source: "project", "home" or "bundled"; empty = all
     var skills = discoverSkills()
@@ -254,8 +366,13 @@ comp.tool(%*{"onDemand": true}):
     if source.len > 0:
       skills = skills.filterIt(it.source == source)
     var items = newJArray()
+    let loaded = loadedDigests(comp.sessionContext, "")
     for s in skills:
-      items.add(skillJson(s))
+      var item = skillJson(s)
+      # `loaded` answers "may the model skip skill_load?" — the digest of the
+      # body it would deliver is already recorded for this conversation.
+      item["loaded"] = %(loaded.getOrDefault(s.name) == deliveryDigest(s.content))
+      items.add(item)
     %*{"ok": true, "count": items.len, "skills": items}
 
 comp.tool(%*{"onDemand": true}):
@@ -305,12 +422,31 @@ comp.tool(%*{"onDemand": true}):
     %*{"skills": entries, "shadowedCount": shadowed, "invalidCount": invalid,
         "note": "runtime discovery merges to one winner per name; this audit shows every on-disk copy plus baked-only entries"}
 
-comp.tool(%*{"onDemand": true}):
-  proc skill_load(name: string): JsonNode =
+proc alreadyLoadedText(skill: Skill, resourceCount: int): string =
+  ## What the model reads when it asks for a skill it already holds: the
+  ## whole point of the ledger is that it stops re-reading a guide and gets
+  ## back to following it, so the notice says both.
+  result = "[already loaded] " & skill.name & ": " & $skill.content.len &
+    " bytes are already in this conversation's history (source: " &
+    skill.source & ", dir: " & skill.rootDir & "). Follow those " &
+    "instructions for the current task instead of loading it again."
+  if resourceCount > 0:
+    result.add(" Its " & $resourceCount & " resource(s) are still fetchable " &
+      "with skill_resource; list them with skill_resources.")
+  result.add(" If a compaction step has since elided the body from your " &
+    "context, or you need to re-read it verbatim, pass force: true.")
+
+comp.tool(%*{"onDemand": true, "sessionId": true}):
+  proc skill_load(name: string, force: bool = false): JsonNode =
     ## Load a skill's instructions into this conversation and follow it
     ## for the current task. Skills add workflow strategy, not tools. Find
-    ## the name with skill_list first.
+    ## the name with skill_list first. Loading is idempotent per
+    ## conversation: asking again for a skill this conversation already
+    ## holds returns a short "already loaded" notice instead of a second
+    ## copy of the body — follow the copy you have.
     ## - name: skill name (see skill_list)
+    ## - force: deliver the body again even though this conversation already
+    ##   loaded it (use when a compaction step has elided it from context)
     let s = findSkill(name)
     if s.isNone:
       return errResult("skill not found: " & name &
@@ -323,30 +459,61 @@ comp.tool(%*{"onDemand": true}):
     var res = newJArray()
     for r in skill.resources:
       res.add(%*{"kind": r.kind, "name": r.name, "path": r.relPath})
-    %*{"ok": true, "skill": skillJson(skill), "content": skill.content,
-       "resources": res, "resourceCount": res.len, "truncated": truncated}
+    # The digest covers what is actually DELIVERED (after truncation), so a
+    # repeat with the same body is the duplicate we want to catch and a body
+    # that changed on disk is served fresh.
+    let digest = $secureHash(skill.content)
+    let session = comp.sessionContext
+    let prior = if force: "" else: deliveredDigest(session, skill.name)
+    if prior.len > 0 and prior == digest:
+      return %*{"ok": true, "alreadyLoaded": true, "skill": skillJson(skill),
+                "digest": digest, "resourceCount": res.len,
+                "resources": res, "text": alreadyLoadedText(skill, res.len)}
+    markDelivered(session, skill.name, digest, skill.content.len,
+                  %*{"skill": skill.name, "kind": "body", "dir": skill.rootDir,
+                     "source": skill.source})
+    %*{"ok": true, "alreadyLoaded": false, "skill": skillJson(skill),
+       "content": skill.content, "resources": res,
+       "resourceCount": res.len, "truncated": truncated}
 
-comp.tool(%*{"onDemand": true}):
+comp.tool(%*{"onDemand": true, "sessionId": true}):
   proc skill_resources(name: string): JsonNode =
     ## List the resources of a skill (references/, scripts/, assets/
     ## files). Resources are loaded on demand — read them with
-    ## skill_resource when the instructions ask for them.
+    ## skill_resource when the instructions ask for them. Each entry reports
+    ## `loaded: true` when this conversation already read that exact file.
     ## - name: skill name (see skill_list)
     let s = findSkill(name)
     if s.isNone:
       return errResult("skill not found: " & name)
     var res = newJArray()
+    let loaded = loadedDigests(comp.sessionContext, resKeyPrefix(name))
     for r in s.get.resources:
-      res.add(%*{"kind": r.kind, "name": r.name, "path": r.relPath})
+      var item = %*{"kind": r.kind, "name": r.name, "path": r.relPath}
+      try:
+        # Marking needs the file's digest, so a resource that is masked or
+        # gone is simply unmarked rather than reported as loaded.
+        let full = s.get.rootDir / r.relPath
+        item["loaded"] = %(not isMasked(full) and fileExists(full) and
+                           loaded.getOrDefault(resKey(name, r.relPath)) ==
+                             deliveryDigest(readFile(full)))
+      except CatchableError:
+        discard
+      res.add(item)
     %*{"ok": true, "skill": name, "resources": res, "count": res.len}
 
-comp.tool(%*{"onDemand": true}):
-  proc skill_resource(name: string, path: string): JsonNode =
+comp.tool(%*{"onDemand": true, "sessionId": true}):
+  proc skill_resource(name: string, path: string,
+                      force: bool = false): JsonNode =
     ## Read one resource file of a skill (references/scripts/assets).
     ## Use for progressive disclosure: pull a reference or script only
-    ## when the loaded skill's instructions say to.
+    ## when the loaded skill's instructions say to. Like skill_load, a
+    ## resource this conversation already read is answered with a short
+    ## "already loaded" notice instead of a second copy.
     ## - name: skill name (see skill_list)
     ## - path: resource path relative to the skill dir, e.g. "references/schema.md"
+    ## - force: deliver the file again even though this conversation already
+    ##   read it (use when a compaction step has elided it from context)
     if path.len == 0 or path.startsWith("/") or ".." in path.split('/'):
       return errResult("resource path must be relative")
     let s = findSkill(name)
@@ -366,8 +533,23 @@ comp.tool(%*{"onDemand": true}):
       if isMasked(full): return errResult(maskRefusal(full))
       if not fileExists(full):
         return errResult("resource not on disk: " & path)
-      return %*{"ok": true, "skill": name, "path": path,
-                "content": readFile(full)}
+      let content = readFile(full)
+      let digest = $secureHash(content)
+      let session = comp.sessionContext
+      let key = resKey(skill.name, path)
+      let prior = if force: "" else: deliveredDigest(session, key)
+      if prior.len > 0 and prior == digest:
+        return %*{"ok": true, "alreadyLoaded": true, "skill": name,
+                  "path": path, "digest": digest,
+                  "text": "[already loaded] " & name & "/" & path & ": " &
+                    $content.len & " bytes are already in this " &
+                    "conversation's history — use that copy, or pass " &
+                    "force: true to re-read it."}
+      markDelivered(session, key, digest, content.len,
+                    %*{"skill": name, "kind": "resource", "path": path,
+                       "dir": skill.rootDir})
+      return %*{"ok": true, "alreadyLoaded": false, "skill": name,
+                "path": path, "content": content}
     except CatchableError as e:
       return errResult("failed to read resource: " & e.msg)
 

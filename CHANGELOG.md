@@ -8,6 +8,27 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A durable objective record, so compaction cites the goal instead of
+  paraphrasing it** (issue #52). A checkpoint is a model's summary of history;
+  summarize a summary three times and each pass is faithful to the previous
+  summary rather than to the original request, so the objective drifts — and
+  nothing could detect it, because there was no authoritative copy. The `goal`
+  component now owns one record per conversation (`kind: goal`,
+  `<convId>:current` plus an append-only revision history) holding the
+  objective in the user's words, its constraints, its acceptance criteria and
+  its status. The record is **declared, never inferred**: the model proposes it
+  through `goal_set`/`goal_update`, a human corrects it — and a model may NOT
+  overwrite a record a human corrected, which is the rule that makes a
+  correction survive. Compare-and-set applies to every writer.
+  It enters a conversation as **appended history** (a `role: user` message with
+  a revision/digest marker), never as a change to the frozen prefix, so a goal
+  revision costs no prompt-cache rebuild. After a compaction or trim the record
+  is re-stated **verbatim**, and the compactor is handed the objective to copy
+  into the checkpoint's own field — so a summary can report progress against the
+  goal without ever restating it. Also useful without compaction: `trimTurns`
+  drops whole user requests today. Optional by design — a missing `goal`
+  component costs the mechanism, never a turn.
+
 - **A conversation's sandbox policy now governs the file tools, not just
   `bash`** (issue #91 item 3). `read`, `edit`, `write`, `replace_across`,
   `undo_last_edit`, `grep` and `files` declare `x-harness.sandbox`, so dispatch
@@ -54,6 +75,24 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   described as harmless to repeat while a lost `edit` or `plugin_install` is
   not. `read`, `grep`, `files` and core's read-only tools declare it; every
   mutation is left undeclared, which is the pessimistic default.
+- **`skill_load` and `skill_resource` remember what a conversation already
+  loaded.** Delivery is recorded as one store document per (conversation,
+  delivered text) — kind `skill-load`, id `<session>:<skill name>` for a body
+  and `<session>:<skill name>:<resource path>` for a resource, holding the
+  delivered text's digest — and a repeat with byte-identical content answers
+  `{alreadyLoaded: true, text: "[already loaded] …"}` with the metadata
+  (resources list, skill fields, path) instead of a second copy of the text.
+  Both tools therefore carry `x-harness.sessionId`; `force: true` re-delivers
+  anyway, for a conversation whose copy a compaction step has since elided.
+  The comparison is of content, not of name, so a skill or resource edited or
+  re-installed since is served fresh; a store failure reads as "never
+  delivered" and never fails the call. `skill_list` and `skill_resources`
+  report that same fact up front as `loaded: true` per entry (one store list
+  per catalogue, 300 ms budget, unmarked when the store cannot answer), so the
+  model can skip a load it would only be refused anyway. This is the same
+  `edit-seen` shape (per-conversation document, digest, safe-failure direction)
+  applied to the progressive-disclosure pulls, and the records are swept by
+  `conversation_delete` with the rest of the conversation.
 
 ### Changed
 
@@ -93,6 +132,15 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   plugin binaries. `make clean` preserves them too. Bootstrap builds once
   before installing the TUI and wrappers, and `make setup` leaves optional
   Node installation to `make install-node` or bootstrap’s opt-in prompt.
+- **Bootstrap's TUI install now waits for plugin readiness and asks before
+  trusting a fresh clone.** On a new checkout the harness boot that installs the
+  TUI plugin refuses to start until the checkout is trusted, so bootstrap asks
+  (`[y/N]`) instead of failing mid-install; it skips the prompt when `NIF_TRUST`
+  is already set, and without a terminal it refuses and names the override.
+  `scripts/install.sh` waits for the plugin catalog with `cli wait plugins 1`
+  rather than a bare `catalog` call, passes `NIF_ROOT` to every CLI call so each
+  addresses the intended home, and stops if the boot process exited; its failure
+  hints now point at `make stop` and an untrusted home.
 - Worktree and subagent forks retain completed turns after an interrupted
   tool call instead of silently stopping at the old turn. Peer fork receipts
   report skipped records; the original transcript is unchanged.

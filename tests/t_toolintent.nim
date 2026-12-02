@@ -249,6 +249,83 @@ proc main() =
   check("a parse-failed call leaves no dispatch record",
         intents(nc, bad).len == 0, $intents(nc, bad))
 
+  # --- 7. the crash repair does not move the frozen prefix --------------
+  # AGENTS.md "Prompt-cache discipline" and issue #143 criterion (f): the repair
+  # enters as APPENDED PROMPT history, so the conversation's request prefix —
+  # the frozen system prompt in the header plus the frozen direct tool schemas
+  # (`<sessionId>:tools`) — must be BYTE-IDENTICAL across a crash and resume.
+  # Asserting that here rather than in a comment: a repair that quietly
+  # re-resolved the toolset or rewrote the system prompt would otherwise look
+  # correct while costing every resumed conversation a full cache rebuild.
+  #
+  # A clean conversation is the control: it is created, run, and resumed with
+  # no crash at all, so a difference caused by the repair itself cannot hide
+  # behind "the two conversations were built differently".
+  proc prefixOf(session: string): JsonNode =
+    var header: JsonNode = nil
+    var tools: JsonNode = nil
+    let h = call(nc, "store", "get", %*{"kind": "conversation", "id": session})
+    if h{"ok"}.getBool(false): header = h{"value"}{"systemPrompt"}
+    let t = call(nc, "store", "get", %*{"kind": "session",
+                                       "id": session & ":tools"})
+    if t{"ok"}.getBool(false): tools = t{"value"}{"direct"}
+    %*{"systemPrompt": header, "direct": tools}
+
+  let crashedPrefix = prefixOf(crashed)
+  let cleanConv = crashed & "-clean"
+  discard call(nc, "core", "session",
+    %*{"sessionId": cleanConv, "content": "work"}, 240_000)
+  let cleanPrefixBefore = prefixOf(cleanConv)
+  discard call(nc, "core", "session",
+    %*{"sessionId": cleanConv, "content": "resume"}, 240_000)
+  let cleanPrefixAfter = prefixOf(cleanConv)
+  check("a conversation's prefix is stable across an ordinary resume",
+        $cleanPrefixBefore == $cleanPrefixAfter,
+        $cleanPrefixBefore & " -> " & $cleanPrefixAfter)
+  check("a crashed-then-resumed conversation froze the same prefix as a clean one",
+        $crashedPrefix == $cleanPrefixBefore,
+        "crashed: " & $crashedPrefix & " clean: " & $cleanPrefixBefore)
+  check("the repair added no direct tool to the frozen set", block:
+    var names: seq[string]
+    if crashedPrefix{"direct"} != nil:
+      for t in crashedPrefix["direct"]: names.add t{"name"}.getStr("")
+    "edit" in names and "bash" in names and names.len > 0)
+  check("the conversation's system prompt survived the crash verbatim",
+        crashedPrefix{"systemPrompt"}.kind == JString and
+        crashedPrefix{"systemPrompt"}.getStr("").len > 0, $crashedPrefix)
+
+  # --- 8. conversation_delete sweeps the dispatch records ---------------
+  # A leaked record would make a REUSED conversation id report a dispatch that
+  # belongs to history nobody can read any more — the exact false positive the
+  # "presence is proof" rule turns on. Proven, not asserted in a comment.
+  const doomed = "intent-delete"
+  # Same seam as the crash case above: the turn must be started on a SECOND
+  # connection, or this test blocks until the turn completes and the record is
+  # settled before the delete ever runs — which makes the sweep assertion below
+  # pass vacuously (there was nothing left to sweep). The setup is asserted
+  # for exactly that reason.
+  turnInBackground(doomed)
+  var before = 0
+  for i in 0 ..< 200:
+    before = intents(nc, doomed).len
+    if before > 0: break
+    sleep(100)
+  check("a dispatch record survives for the doomed conversation", before > 0,
+        $intents(nc, doomed))
+  let doomedPid = runnerPid(doomed)
+  if doomedPid > 0: discard posix.kill(Pid(doomedPid), SIGKILL)
+  for i in 0 ..< 100:
+    if runnerPid(doomed) == 0: break
+    sleep(100)
+  discard call(nc, "core", "conversation_delete", %*{"sessionId": doomed},
+               60_000)
+  check("conversation_delete sweeps the dispatch records",
+        intents(nc, doomed).len == 0, $intents(nc, doomed))
+  let orphan = call(nc, "store", "list",
+    %*{"kind": "toolintent", "idPrefix": doomed & ":", "limit": 100})
+  check("and leaves none reachable by the conversation id prefix",
+        orphan{"items"} == nil or orphan["items"].len == 0, $orphan)
+
   report("TOOLINTENT")
 
 main()

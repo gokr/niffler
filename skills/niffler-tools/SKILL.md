@@ -105,6 +105,9 @@ before checking the ecosystem is the classic mistake.
 
 - `skill_list` / `skill_load` — reviewed workflow guides (including this
   one, niffler-fabric and niffler-harness). Skills add strategy, not tools.
+  Loading is remembered per conversation: a second `skill_load` of a skill
+  you already have answers "[already loaded]" — follow the copy in your
+  history instead of asking again (`force: true` re-reads it).
 
 ## Advisory ranking (on-demand, experimental)
 
