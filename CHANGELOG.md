@@ -114,6 +114,15 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   plugin binaries. `make clean` preserves them too. Bootstrap builds once
   before installing the TUI and wrappers, and `make setup` leaves optional
   Node installation to `make install-node` or bootstrap’s opt-in prompt.
+- **Bootstrap's TUI install now waits for plugin readiness and asks before
+  trusting a fresh clone.** On a new checkout the harness boot that installs the
+  TUI plugin refuses to start until the checkout is trusted, so bootstrap asks
+  (`[y/N]`) instead of failing mid-install; it skips the prompt when `NIF_TRUST`
+  is already set, and without a terminal it refuses and names the override.
+  `scripts/install.sh` waits for the plugin catalog with `cli wait plugins 1`
+  rather than a bare `catalog` call, passes `NIF_ROOT` to every CLI call so each
+  addresses the intended home, and stops if the boot process exited; its failure
+  hints now point at `make stop` and an untrusted home.
 - Worktree and subagent forks retain completed turns after an interrupted
   tool call instead of silently stopping at the old turn. Peer fork receipts
   report skipped records; the original transcript is unchanged.
