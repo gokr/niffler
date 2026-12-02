@@ -324,7 +324,8 @@ See [MANUAL.md](MANUAL.md) "Shipped components" (the per-component reference).
 - `skills` — Agent Skills (SKILL.md) surfaces: list, online search, load,
   resources, audit (shadowing and invalid copies), git-based install and
   remove; four-source discovery order, compiled-in fallback, npx-skills
-  interop.
+  interop, and a per-conversation load ledger so a repeat `skill_load` answers
+  "already loaded" instead of re-dumping a body the conversation holds.
 - `systemprompt` — the replaceable conversation constitution, with the project
   context chain (override/AGENTS/CLAUDE per directory, ancestor walk, worktree
   shadow rule, lazy subtree loading, workspace tail), a prompt-slot seam

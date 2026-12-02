@@ -657,7 +657,7 @@ missing binaries are skipped at boot with a warning. Rebuild them with
 | **The store** (kind table in [The store](#the-store)) | conversation headers, messages, the `provider` registry (credentials included), frozen per-conversation toolsets, the slash table, plugin/component install records, subagent job/lineage records, fabric programs, MCP server configs | durable — the harness's database |
 | **Conversation header** (`conversation` kind) | per-conversation choice: provider, providerOverride, model, modelOverride, thinking, profile, title, budgets/token meters — set through the `session` call (`/model`, `/effort` in UIs) and echoed in turn results | per conversation |
 | **Home / project files** | skills: workspace `.agents/skills` > `~/.agents/skills` > bundled `skills/` (compiled fallback); LSP registry `~/.config/niffler-lsp/servers.json` (`NIF_LSP_REGISTRY`) | durable, user-editable |
-| **Edit undo + seen state** | Not a home file any more: one **store document per (conversation, file)** — kinds `edit-undo` (last pre-edit bytes, for `undo_last_edit`) and `edit-seen` (observed digest/size/lines, for unchanged-read stubs and the `E_STALE` gate), ids `<session>:<absolute path>`. Scoped to the conversation that owns them and deleted with it (`conversation_delete` sweeps both kinds). They used to share `$XDG_CONFIG_HOME/niffler-edit/undo.json`, rewritten in full on every mutation — machine-global, unbounded, and the reason a 27-file bulk replacement once held the edit component's pump for 53 s. Deleting the documents loses only undo history and read stubs, never file content | durable, store-backed |
+| **Edit undo + seen state** | Not a home file any more: one **store document per (conversation, file)** — kinds `edit-undo` (last pre-edit bytes, for `undo_last_edit`) and `edit-seen` (observed digest/size/lines, for unchanged-read stubs and the `E_STALE` gate), ids `<session>:<absolute path>`. The same shape carries the **skills load ledger** — kind `skill-load`, ids `<session>:<skill name>` — which is what makes `skill_load` idempotent per conversation. All three kinds are scoped to the conversation that owns them and deleted with it (`conversation_delete` sweeps them). `edit-undo`/`edit-seen` used to share `$XDG_CONFIG_HOME/niffler-edit/undo.json`, rewritten in full on every mutation — machine-global, unbounded, and the reason a 27-file bulk replacement once held the edit component's pump for 53 s. Deleting these documents loses only undo history, read stubs and load notices, never file content | durable, store-backed |
 | **`var/`** (gitignored) | `bin/` built binaries, `logs/` bus JSONL and per-component JSONL (`.1`…`.N` rotations) plus child logs, `models/` catalog cache, `nats-url`/`nats-pid` bus claiming, `processes/` spools (`pN.out`/`pN.err` per start, wiped at boot; ids continue from the persisted counter instead of restarting at `p1`), `repomap-tags/` per-file tags cache (`{mtime, tags}` JSON keyed by the sha1 of the absolute path; empty results are never cached), `fetch/`, `captures/`, `store.db` (the SQLite engine's file — the only file-backed engine) plus its `.lock`, which exactly one `store` process may hold at a time | mixed durable state and regenerable output; never delete wholesale |
 | **Browser localStorage** | display only: reasoning/tool-card detail levels, locale (`niffler-think`, `niffler-tools`) | per browser |
 | **Repo files** | `manifest.yaml` (shipped component registry), `skills/` (bundled skills), build files (`config.nims`, `*.nimble`, `Makefile`) | versioned |
@@ -2093,6 +2093,29 @@ discovery](#progressive-tool-discovery)). Loading a skill appends its text
 to history — nothing here rewrites the frozen prompt prefix, so a
 `skill_load` costs a cache read, not a cache miss.
 
+A conversation that already holds a skill gets a **notice, not a second
+copy**. `skill_load` and `skill_resource` (the two progressive-disclosure
+pulls) are idempotent per conversation: each delivery is recorded as a
+`skill-load` store document (`<session>:<skill name>`, or
+`<session>:<skill name>:<resource path>` one level down, holding the
+delivered text's digest — swept with the conversation by
+`conversation_delete`), and a repeat with byte-identical content answers
+`alreadyLoaded: true` with a short `[already loaded] …` text instead of
+re-dumping it. That is the cheaper answer for the cache (a one-line tool
+result instead of a full body) and the better instruction for the model
+(follow the copy in hand rather than re-reading a guide). The comparison is
+of *content*, not of name, so a skill or resource that changed on disk after
+it was loaded is served fresh; `force: true` re-delivers unconditionally, for
+a conversation whose copy a compaction step has since elided. Store failures
+read as "never delivered" and never fail the call — the worst case is the
+duplicate this replaces. `skill_list` and `skill_resources` mark each entry
+`loaded: true` when the conversation already holds exactly that text, so the
+model can see what is safe to skip before asking; `skill_audit` and
+`skill_search` are untouched (an audit is about the disk, a search about the
+network). The catalogue's marking read runs under a 300 ms budget and simply
+leaves entries unmarked when the store cannot answer — advisory information
+is never worth stalling a listing for.
+
 Skills resolve by name in this order:
 
 | Source | Directories |
@@ -2127,11 +2150,11 @@ wins by name, so a checkout is unaffected by the fallback.
 
 | Tool | What it does |
 |---|---|
-| `skill_list {query?, source?}` | available skills (name, description, version, license, tags, allowedTools, source, dir — `license`/`allowedTools` are inert metadata); filter by substring or source; compiled-in fallback entries report dir `(baked)` |
+| `skill_list {query?, source?}` | available skills (name, description, version, license, tags, allowedTools, source, dir — `license`/`allowedTools` are inert metadata; `loaded` is true when this conversation already holds that exact body); filter by substring or source; compiled-in fallback entries report dir `(baked)` |
 | `skill_search {query, owner?}` | online search of the skills.sh registry (the `npx skills find` backend): name, repo source, install count, slug and url (at most 20 hits per call; a query under 2 characters is refused before any network call, and a failed call returns the HTTP error text); the `source`+`name` pair feeds `skill_install` directly |
-| `skill_load {name}` | the skill's markdown body (frontmatter comes back as fields) + its resource list into the conversation (the load mechanism); a body over 200 000 bytes is truncated with `truncated: true` |
-| `skill_resources {name}` | the skill's `references/`, `scripts/`, `assets/` files, one level deep — a file in `references/sub/x.md`, or a symlinked file, is neither listed nor readable |
-| `skill_resource {name, path}` | read one resource on demand |
+| `skill_load {name, force?}` | the skill's markdown body (frontmatter comes back as fields) + its resource list into the conversation (the load mechanism); a body over 200 000 bytes is truncated with `truncated: true`. **Loading is idempotent per conversation**: asking again for a skill whose body this conversation was already served returns `{alreadyLoaded: true, text: "[already loaded] …"}` — the resources list, no second copy of the body (its digest, not just its name, is what is compared, so a skill edited or re-installed since is delivered fresh); `force: true` re-delivers it anyway, for when a compaction step has elided the body |
+| `skill_resources {name}` | the skill's `references/`, `scripts/`, `assets/` files, one level deep — a file in `references/sub/x.md`, or a symlinked file, is neither listed nor readable; `loaded` marks the ones this conversation already read |
+| `skill_resource {name, path, force?}` | read one resource on demand; like `skill_load`, a resource this conversation already read answers `{alreadyLoaded: true, text: "[already loaded] …"}` instead of a second copy (digest-compared, `force: true` re-reads) |
 | `skill_audit` | read-only, unmerged inventory of every SKILL.md on disk — plus names served only by the compiled-in fallback (dir `(baked)`): marks the active winner per name and every shadowed/invalid copy (invalid = unreadable SKILL.md, unparseable frontmatter, or no name even after falling back to the directory name — a SKILL.md that omits `name:` is accepted under its directory's name; discoveries merge in `skill_list`, so shadowing is only visible here) |
 | `skill_install {repo, skill?, global?}` | clone a git repo, copy the chosen SKILL.md tree into `~/.agents/skills` (default) or `<conversation workspace>/.agents/skills` |
 | `skill_remove {name}` | delete a skill from a Niffler-managed directory only |
@@ -5554,6 +5577,7 @@ only a subset — this table is the complete list):
 | `edit-undo` | `<session>:<absolute path>` | the last pre-edit bytes of a file, for `undo_last_edit` (single-level, per conversation + file). Written *before* the edit; a failed write refuses the edit rather than lose undo history. Scoped to the conversation that owns it — a caller with no conversation (cli scripting) shares one `__standalone` scope. Swept by `conversation_delete` |
 | `edit-seen` | `<session>:<absolute path>` | what a conversation last observed of a file (`digest`/`bytes`/`lines`/`full`), backing the unchanged-read stub and the `E_STALE` gate. A read that only confirms what the record already says writes nothing; a correction (or any mutation) writes. An unreachable store reads as "never looked" — the safe direction (see [The store](#the-store) above). Swept by `conversation_delete` |
 | `diagnostic` | `<session>:<id>` | an asynchronous LSP verdict persisted for display/storage (`{sessionId, path, bytes, text, clean, createdAt}`). A `clean: true` whole-file verdict is UI/storage-only and never enters model history — it still delivers late while a runner is idle; other verdicts also append to the transcript. Swept by `conversation_delete` |
+| `skill-load` | `<session>:<skill name>` (+ `<session>:<skill name>:<resource path>`) | the skills **load ledger**: `{skill, kind: "body"|"resource", digest, bytes, dir, source?, path?, loadedAt}` for each text this conversation was served. `skill_load` and `skill_resource` compare the digest of what they would deliver against it and answer `alreadyLoaded: true` with a short notice instead of a byte-identical second copy; changed content (or `force: true`) is delivered and the record refreshed. A store failure reads as never-delivered, so the worst case is the duplicate. Swept by `conversation_delete` |
 | `selftest` | store self-test probe | throwaway — written and deleted by the store's own self-test roundtrip |
 
 Backend is the selected engine — SQLite at `var/store.db` by default,

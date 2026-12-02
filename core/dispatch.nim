@@ -1182,13 +1182,17 @@ proc handleCoreTool*(ct: CoreTools, tool: string, args: JsonNode): JsonNode =
           inc deleted
         except CatchableError:
           discard
-      # Per-conversation file-tool state (edit undo records + seen digests)
-      # is scoped by session id, so it goes with the conversation that owns
-      # it instead of lingering in the store forever.
+      # Per-conversation component state lives in one document per
+      # (conversation, thing), addressed under the session id, so it goes with
+      # the conversation that owns it instead of lingering in the store
+      # forever: edit's undo records and seen digests, the async LSP verdicts,
+      # and the skills load ledger (which stops a repeat skill_load from
+      # re-delivering a body the conversation already holds).
       # `toolintent` belongs here too: its records are addressed under the
       # conversation id, and a leaked one would make this conversation's id
       # report a dispatch that belongs to history nobody can read any more.
-      for kind in ["edit-undo", "edit-seen", "diagnostic", toolIntentKind]:
+      for kind in ["edit-undo", "edit-seen", "diagnostic", "skill-load",
+                   toolIntentKind]:
         for item in ct.storeListAll(kind, sessionId & ":"):
           try:
             discard ct.dispatchToolCall("del",

@@ -1846,7 +1846,11 @@ keys:
   `""` for non-session callers) so the component can match
   `cancel.<component>` events against its in-flight work (see Cancellation).
   Carries no lease and does not fail closed, so a read-only tool may also use
-  it purely to learn its caller (`agent_list`, `agent_notices` do); core
+  it purely to learn its caller (`agent_list`, `agent_notices` do), and a
+  component may key per-conversation state by it — `skills`' `skill_load`
+  records each delivered body's digest under `<session>:<skill name>` so a
+  repeat answers `alreadyLoaded` instead of re-sending it, and `edit` keys its
+  undo/seen documents the same way. core
   overwrites any client-supplied `__session` for such tools at
   dispatch — the key is core-owned private context, never caller data.
 - `effect`: `"read"` or `"write"` (default) — how the fabric batch host

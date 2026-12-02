@@ -99,6 +99,29 @@ proc main() =
   defer: stopProcess(compProc)
   check("skills registers", waitRegistered(nc, "skills"))
 
+  # The load ledger records deliveries as STORE documents (kind skill-load,
+  # one per (conversation, delivered text)), so a store runs here from the
+  # start: a skill_load that finds no store still works (it reads as "never
+  # delivered"), but every such call would first wait out the lookup's timeout,
+  # which would turn this suite into a pile of two-second stalls.
+  let storeBin = repoRoot / "var" / "bin" / "store-sqlite"
+  if not fileExists(storeBin):
+    fail(storeBin & " missing — run `make build` first")
+    quit(1)
+  let sProc = startComponent(storeBin, url, root = root)
+  defer:
+    if sProc.running():
+      sProc.terminate()
+      sleep(200)
+    sProc.close()
+  var storeUp = false
+  for _ in 0 ..< 50:
+    if not call(nc, "store", "list", %*{"kind": "probe"}, 2000).hasKey("error"):
+      storeUp = true
+      break
+    sleep(100)
+  check("store answers before the first skill load", storeUp)
+
   # --- discovery -----------------------------------------------------------
   let l = call(nc, "skills", "skill_list", %*{})
   check("skill_list returns ok", l{"ok"}.getBool(false), $l)
@@ -195,6 +218,129 @@ proc main() =
                 %*{"name": "projskill", "path": "../../etc/passwd"})
   check("skill_resource refuses traversal",
         not rb{"ok"}.getBool(false), $rb)
+
+  # --- load ledger: a conversation is told it already holds a skill ---------
+  # Delivery is recorded as one store document per (conversation, what was
+  # delivered), so a repeat skill_load stops re-dumping a body the
+  # conversation already has. A store that is down reads as "never
+  # delivered" — the failure direction that costs a duplicate, never a result.
+
+  writeSkill(root / ".agents" / "skills" / "ledgerskill",
+             "ledgerskill", "Ledger fixture skill", "LEDGER-BODY-V1")
+  createDir(root / ".agents" / "skills" / "ledgerskill" / "references")
+  writeFile(root / ".agents" / "skills" / "ledgerskill" / "references" /
+            "note.md", "LEDGER-RESOURCE-V1")
+  let sessA = %*{"session": "conv-ledger-a"}
+  let firstLoad = call(nc, "skills", "skill_load",
+                       %*{"name": "ledgerskill", "__session": sessA})
+  check("first load delivers the body",
+        firstLoad{"ok"}.getBool(false) and
+        firstLoad{"alreadyLoaded"}.getBool(true) == false and
+        firstLoad{"content"}.getStr("").contains("LEDGER-BODY-V1"), $firstLoad)
+  let again = call(nc, "skills", "skill_load",
+                   %*{"name": "ledgerskill", "__session": sessA})
+  check("a repeat load answers 'already loaded' instead of re-dumping",
+        again{"ok"}.getBool(false) and
+        again{"alreadyLoaded"}.getBool(false) and
+        again{"content"}.getStr("") == "" and
+        again{"text"}.getStr("").contains("[already loaded]") and
+        again{"text"}.getStr("").contains("ledgerskill"), $again)
+  check("the already-loaded notice still carries the resources",
+        again{"resourceCount"}.getInt(-1) == 1 and
+        again{"resources"}[0]{"path"}.getStr("") == "references/note.md" and
+        again{"skill"}{"name"}.getStr("") == "ledgerskill", $again)
+  let forced = call(nc, "skills", "skill_load",
+                    %*{"name": "ledgerskill", "force": true,
+                       "__session": sessA})
+  check("force re-delivers a body the conversation already holds",
+        forced{"alreadyLoaded"}.getBool(true) == false and
+        forced{"content"}.getStr("").contains("LEDGER-BODY-V1"), $forced)
+  let otherConv = call(nc, "skills", "skill_load",
+                       %*{"name": "ledgerskill",
+                          "__session": {"session": "conv-ledger-b"}})
+  check("the ledger is per conversation",
+        otherConv{"alreadyLoaded"}.getBool(true) == false and
+        otherConv{"content"}.getStr("").contains("LEDGER-BODY-V1"), $otherConv)
+  writeSkill(root / ".agents" / "skills" / "ledgerskill",
+             "ledgerskill", "Ledger fixture skill", "LEDGER-BODY-V2")
+  let changed = call(nc, "skills", "skill_load",
+                     %*{"name": "ledgerskill", "__session": sessA})
+  check("a skill changed on disk is delivered fresh, not dismissed as loaded",
+        changed{"alreadyLoaded"}.getBool(true) == false and
+        changed{"content"}.getStr("").contains("LEDGER-BODY-V2"), $changed)
+  let rec = call(nc, "store", "get",
+                 %*{"kind": "skill-load", "id": "conv-ledger-a:ledgerskill"},
+                 10_000)
+  check("the ledger record names the skill and its digest",
+        rec{"error"} == nil and
+        rec{"value"}{"skill"}.getStr("") == "ledgerskill" and
+        rec{"value"}{"digest"}.getStr("").len == 40, $rec)
+  let anon = call(nc, "skills", "skill_load", %*{"name": "ledgerskill"})
+  check("a caller with no conversation is never dismissed as already loaded",
+        anon{"alreadyLoaded"}.getBool(true) == false and
+        anon{"content"}.getStr("").contains("LEDGER-BODY-V2"), $anon)
+  # The same ledger covers the second progressive-disclosure pull.
+  let resPath = "references/note.md"
+  let resFirst = call(nc, "skills", "skill_resource",
+                      %*{"name": "ledgerskill", "path": resPath,
+                         "__session": sessA})
+  check("first resource read delivers the file",
+        resFirst{"alreadyLoaded"}.getBool(true) == false and
+        resFirst{"content"}.getStr("") == "LEDGER-RESOURCE-V1", $resFirst)
+  let resAgain = call(nc, "skills", "skill_resource",
+                      %*{"name": "ledgerskill", "path": resPath,
+                         "__session": sessA})
+  check("a repeated resource read answers 'already loaded'",
+        resAgain{"alreadyLoaded"}.getBool(false) and
+        resAgain{"content"}.getStr("") == "" and
+        resAgain{"text"}.getStr("").contains("[already loaded]"), $resAgain)
+  let resOther = call(nc, "skills", "skill_resource",
+                      %*{"name": "ledgerskill", "path": resPath,
+                         "__session": {"session": "conv-ledger-b"}})
+  check("the resource ledger is per conversation too",
+        resOther{"alreadyLoaded"}.getBool(true) == false and
+        resOther{"content"}.getStr("") == "LEDGER-RESOURCE-V1", $resOther)
+  writeFile(root / ".agents" / "skills" / "ledgerskill" / "references" /
+            "note.md", "LEDGER-RESOURCE-V2")
+  let resChanged = call(nc, "skills", "skill_resource",
+                        %*{"name": "ledgerskill", "path": resPath,
+                           "__session": sessA})
+  check("a changed resource file is delivered fresh",
+        resChanged{"alreadyLoaded"}.getBool(true) == false and
+        resChanged{"content"}.getStr("") == "LEDGER-RESOURCE-V2", $resChanged)
+  let resRecord = call(nc, "store", "get",
+                       %*{"kind": "skill-load",
+                          "id": "conv-ledger-a:ledgerskill:" & resPath},
+                       10_000)
+  check("a resource ledger record names its kind and path",
+        resRecord{"error"} == nil and
+        resRecord{"value"}{"kind"}.getStr("") == "resource" and
+        resRecord{"value"}{"path"}.getStr("") == resPath, $resRecord)
+  # The catalogue marks what is already held, so the model can see it BEFORE
+  # asking (and knows a changed body is not one of those).
+  let catA = call(nc, "skills", "skill_list",
+                  %*{"query": "ledgerskill", "__session": sessA})
+  check("skill_list marks a body this conversation already holds",
+        catA{"skills"}[0]{"loaded"}.getBool(false), $catA)
+  writeSkill(root / ".agents" / "skills" / "ledgerskill",
+             "ledgerskill", "Ledger fixture skill", "LEDGER-BODY-V3")
+  let catStale = call(nc, "skills", "skill_list",
+                      %*{"query": "ledgerskill", "__session": sessA})
+  check("skill_list does not mark a body that changed since it was loaded",
+        not catStale{"skills"}[0]{"loaded"}.getBool(true), $catStale)
+  let catOther = call(nc, "skills", "skill_list",
+                      %*{"query": "ledgerskill",
+                         "__session": {"session": "conv-ledger-b"}})
+  check("skill_list marks per conversation",
+        not catOther{"skills"}[0]{"loaded"}.getBool(true), $catOther)
+  let catAnon = call(nc, "skills", "skill_list", %*{"query": "ledgerskill"})
+  check("skill_list without a conversation marks nothing",
+        not catAnon{"skills"}[0]{"loaded"}.getBool(true), $catAnon)
+  let resCat = call(nc, "skills", "skill_resources",
+                    %*{"name": "ledgerskill", "__session": sessA})
+  check("skill_resources marks a file this conversation already read",
+        resCat{"resources"}[0]{"loaded"}.getBool(false), $resCat)
+  removeDir(root / ".agents" / "skills" / "ledgerskill")
 
   # --- install from a local git repo ----------------------------------------
   let many = call(nc, "skills", "skill_install",

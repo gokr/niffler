@@ -75,6 +75,24 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   described as harmless to repeat while a lost `edit` or `plugin_install` is
   not. `read`, `grep`, `files` and core's read-only tools declare it; every
   mutation is left undeclared, which is the pessimistic default.
+- **`skill_load` and `skill_resource` remember what a conversation already
+  loaded.** Delivery is recorded as one store document per (conversation,
+  delivered text) — kind `skill-load`, id `<session>:<skill name>` for a body
+  and `<session>:<skill name>:<resource path>` for a resource, holding the
+  delivered text's digest — and a repeat with byte-identical content answers
+  `{alreadyLoaded: true, text: "[already loaded] …"}` with the metadata
+  (resources list, skill fields, path) instead of a second copy of the text.
+  Both tools therefore carry `x-harness.sessionId`; `force: true` re-delivers
+  anyway, for a conversation whose copy a compaction step has since elided.
+  The comparison is of content, not of name, so a skill or resource edited or
+  re-installed since is served fresh; a store failure reads as "never
+  delivered" and never fails the call. `skill_list` and `skill_resources`
+  report that same fact up front as `loaded: true` per entry (one store list
+  per catalogue, 300 ms budget, unmarked when the store cannot answer), so the
+  model can skip a load it would only be refused anyway. This is the same
+  `edit-seen` shape (per-conversation document, digest, safe-failure direction)
+  applied to the progressive-disclosure pulls, and the records are swept by
+  `conversation_delete` with the rest of the conversation.
 
 ### Changed
 
