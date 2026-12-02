@@ -71,7 +71,7 @@
       "f.fab.h": "Programmable tool calling",
       "f.fab.p": "<code>fabric</code> compiles a guest program: a dozen tool calls become one native loop, with budgets and approvals intact.",
       "f.proj.h": "Compaction as a projection",
-      "f.proj.p": "Context pressure walks a visible ladder: prune, then a replaceable compactor, then elision, then a last-resort trim. Nothing degrades silently — and everything dropped stays <em>recallable</em>.",
+      "f.proj.p": "Context pressure walks a visible ladder: prune, then a replaceable compactor, then elision, then a last-resort trim. Nothing degrades silently — and everything dropped stays <em>recallable</em>. A durable <code>goal</code> record keeps the objective in your own words; after a trim or compaction it is re-stated verbatim, so a summary cites the goal instead of paraphrasing it.",
       "f.conv.h": "One conversation = one process",
       "f.conv.p": "Each conversation is its own process: they run truly in parallel, and a dead runner loses only its in-flight turn.",
       "f.lang.h": "Any language",
@@ -178,7 +178,7 @@
       "ins.h2": "Two minutes in.",
       "ins.node": "<span class=\"check\">✓</span> node / npm <span class=\"dim\">— optional: npx skills, npm MCP servers, TypeScript components (the core, clients and the TUI are Nim/Go — the installer asks)</span>",
       "ins.trf": "<span class=\"check\">✓</span> trafilatura <span class=\"dim\">— optional, richer HTML extraction</span>",
-      "ins.fine": "Niffler is built from source and distributed that way — there are no prebuilt binaries. The one-line installer brings in everything missing (git, make, curl, Go, then the Nim toolchain, nimble packages and ripgrep via <code>make setup</code>); Node.js and npm are optional and it asks first; at the end it offers the optional extras one by one — language servers (<code>make install-lsp</code>), the agent CLI toolkit for bash (<code>make install-tools</code>) and jev (<code>make install-jev</code>) — each defaulting to no. Building by hand, <code>make doctor</code> reports what is missing. The bus is bundled and built from this repo — core spawns its own nats-server, never an external install. The desktop UI is an experimental spin-off — install it like any package: <code>cli install gokr/niffler-ui</code>. Full story in the <a href=\"https://github.com/gokr/niffler/blob/main/docs/MANUAL.md\">manual ↗</a>.",
+      "ins.fine": "Niffler is built from source and distributed that way — there are no prebuilt binaries. The one-line installer brings in everything missing (git, make, curl, Go, then the Nim toolchain, nimble packages and ripgrep via <code>make setup</code>); Node.js and npm are optional and it asks first; at the end it offers the optional extras one by one — language servers (<code>make install-lsp</code>), the agent CLI toolkit for bash (<code>make install-tools</code>) and jev (<code>make install-jev</code>) — each defaulting to no. On a fresh clone, bootstrap asks you to trust the checkout before its components run for the install. Building by hand, <code>make doctor</code> reports what is missing. The bus is bundled and built from this repo — core spawns its own nats-server, never an external install. The desktop UI is an experimental spin-off — install it like any package: <code>cli install gokr/niffler-ui</code>. Full story in the <a href=\"https://github.com/gokr/niffler/blob/main/docs/MANUAL.md\">manual ↗</a>.",
 
       "foot.line": "Small by default. It builds the rest."
     },
@@ -241,7 +241,7 @@
       "f.fab.h": "可编程的工具调用",
       "f.fab.p": "<code>fabric</code> 编译一段来宾程序：十几次工具调用变成一次原生循环，预算与审批依然生效。",
       "f.proj.h": "作为投影的压缩",
-      "f.proj.p": "上下文压力会走一条可见的阶梯：修剪，然后是可替换的压缩器，然后是省略，最后才是不迫已的裁剪。没有静默降级——被丢弃的一切仍然<em>可召回</em>。",
+      "f.proj.p": "上下文压力会走一条可见的阶梯：修剪，然后是可替换的压缩器，然后是省略，最后才是不迫已的裁剪。没有静默降级——被丢弃的一切仍然<em>可召回</em>。持久的 <code>goal</code> 记录以用户的原话保存目标；在裁剪或压缩后它会逐字重述，因此摘要引用目标而非改写它。",
       "f.conv.h": "一个对话 = 一个进程",
       "f.conv.p": "每个对话都是独立进程：真正并行，一个 runner 死亡只会丢掉它正在处理的那一轮。",
       "f.lang.h": "任何语言",
@@ -348,7 +348,7 @@
       "ins.h2": "两分钟，装好了。",
       "ins.node": "<span class=\"check\">✓</span> node / npm <span class=\"dim\">——可选：npx skills、npm MCP 服务器、TypeScript 组件（核心、客户端和 TUI 都是 Nim/Go——安装器会询问）</span>",
       "ins.trf": "<span class=\"check\">✓</span> trafilatura <span class=\"dim\">——可选，HTML 正文提取更佳</span>",
-      "ins.fine": "Niffler 从源码构建、也以源码分发——没有预编译二进制。一行安装器补齐所有缺失的依赖（git、make、curl、Go，随后通过 <code>make setup</code> 装好 Nim 工具链、nimble 包和 ripgrep）；Node.js 和 npm 是可选项，安装前会先询问；最后还会逐一询问可选的附加项——语言服务器（<code>make install-lsp</code>）、面向 bash 的智能体 CLI 工具集（<code>make install-tools</code>）和 jev（<code>make install-jev</code>）——默认都不安装。手动构建则用 <code>make doctor</code> 查看缺什么。总线随包自带并从本仓库构建——core 会启动自己的 nats-server，绝不依赖外部安装。桌面 UI 是实验性衍生品——像普通包一样安装：<code>cli install gokr/niffler-ui</code>。完整故事见<a href=\"https://github.com/gokr/niffler/blob/main/docs/MANUAL.md\">手册 ↗</a>。",
+      "ins.fine": "Niffler 从源码构建、也以源码分发——没有预编译二进制。一行安装器补齐所有缺失的依赖（git、make、curl、Go，随后通过 <code>make setup</code> 装好 Nim 工具链、nimble 包和 ripgrep）；Node.js 和 npm 是可选项，安装前会先询问；最后还会逐一询问可选的附加项——语言服务器（<code>make install-lsp</code>）、面向 bash 的智能体 CLI 工具集（<code>make install-tools</code>）和 jev（<code>make install-jev</code>）——默认都不安装。全新克隆时，bootstrap 会先询问是否信任该 checkout，确认后才为安装运行其组件。手动构建则用 <code>make doctor</code> 查看缺什么。总线随包自带并从本仓库构建——core 会启动自己的 nats-server，绝不依赖外部安装。桌面 UI 是实验性衍生品——像普通包一样安装：<code>cli install gokr/niffler-ui</code>。完整故事见<a href=\"https://github.com/gokr/niffler/blob/main/docs/MANUAL.md\">手册 ↗</a>。",
 
       "foot.line": "默认够小。其余的，它自己造。"
     },
@@ -411,7 +411,7 @@
       "f.fab.h": "可程式的工具呼叫",
       "f.fab.p": "<code>fabric</code> 編譯一段來賓程式：十幾次工具呼叫變成一次原生迴圈，預算與審批依然生效。",
       "f.proj.h": "作為投影的壓縮",
-      "f.proj.p": "上下文壓力會走一條可見的階梯：修剪，然後是可替換的壓縮器，然後是省略，最後才是不迫已的裁剪。沒有靜默降級——被丟棄的一切仍然<em>可召回</em>。",
+      "f.proj.p": "上下文壓力會走一條可見的階梯：修剪，然後是可替換的壓縮器，然後是省略，最後才是不迫已的裁剪。沒有靜默降級——被丟棄的一切仍然<em>可召回</em>。持久的 <code>goal</code> 記錄以使用者的原話保存目標；在裁剪或壓縮後它會逐字重述，因此摘要引用目標而非改寫它。",
       "f.conv.h": "一個對話 = 一個行程",
       "f.conv.p": "每個對話都是獨立行程：真正並行，一個 runner 死亡只會丟掉它正在處理的那一輪。",
       "f.lang.h": "任何語言",
@@ -518,7 +518,7 @@
       "ins.h2": "兩分鐘，裝好了。",
       "ins.node": "<span class=\"check\">✓</span> node / npm <span class=\"dim\">——選配：npx skills、npm MCP 伺服器、TypeScript 元件（核心、用戶端和 TUI 都是 Nim/Go——安裝器會詢問）</span>",
       "ins.trf": "<span class=\"check\">✓</span> trafilatura <span class=\"dim\">——選配，HTML 內文提取更佳</span>",
-      "ins.fine": "Niffler 從原始碼建置、也以原始碼發佈——沒有預先編譯的二進位。一行安裝器補齊所有缺失的依賴（git、make、curl、Go，隨後透過 <code>make setup</code> 裝好 Nim 工具鏈、nimble 套件和 ripgrep）；Node.js 和 npm 是選配，安裝前會先詢問；最後還會逐一詢問可選的附加項目——語言伺服器（<code>make install-lsp</code>）、面向 bash 的代理 CLI 工具組（<code>make install-tools</code>）和 jev（<code>make install-jev</code>）——預設都不安裝。手動建置則用 <code>make doctor</code> 查看缺什麼。匯流排隨包自帶並從本儲存庫建置——core 會啟動自己的 nats-server，絕不依賴外部安裝。桌面 UI 是實驗性衍生品——像一般套件一樣安裝：<code>cli install gokr/niffler-ui</code>。完整故事見<a href=\"https://github.com/gokr/niffler/blob/main/docs/MANUAL.md\">手冊 ↗</a>。",
+      "ins.fine": "Niffler 從原始碼建置、也以原始碼發佈——沒有預先編譯的二進位。一行安裝器補齊所有缺失的依賴（git、make、curl、Go，隨後透過 <code>make setup</code> 裝好 Nim 工具鏈、nimble 套件和 ripgrep）；Node.js 和 npm 是選配，安裝前會先詢問；最後還會逐一詢問可選的附加項目——語言伺服器（<code>make install-lsp</code>）、面向 bash 的代理 CLI 工具組（<code>make install-tools</code>）和 jev（<code>make install-jev</code>）——預設都不安裝。全新複製時，bootstrap 會先詢問是否信任該 checkout，確認後才為安裝執行其元件。手動建置則用 <code>make doctor</code> 查看缺什麼。匯流排隨包自帶並從本儲存庫建置——core 會啟動自己的 nats-server，絕不依賴外部安裝。桌面 UI 是實驗性衍生品——像一般套件一樣安裝：<code>cli install gokr/niffler-ui</code>。完整故事見<a href=\"https://github.com/gokr/niffler/blob/main/docs/MANUAL.md\">手冊 ↗</a>。",
 
       "foot.line": "預設夠小。其餘的，它自己造。"
     }
