@@ -20,7 +20,7 @@ Niffler 是一个极简、可自我扩展的 agent harness。核心和每项能�
 - **开放模型，支持所有提供商。** 任何 OpenAI 兼容端点——本地、开放权重或托管——通过 `.env` 或存储支持的提供商注册表；ChatGPT/Claude 订阅 OAuth 和 models.dev 支持的目录。参见[提供商](docs/MANUAL.md#provider-registry-provider)和[模型目录](docs/MANUAL.md#model-catalog-models)。
 - **渐进式工具披露。** 一个小的、冻结的直接工具集；其他一切只需一次 `discover`/`invoke`，作为历史追加而非提示膨胀。参见 [MANUAL](docs/MANUAL.md#progressive-tool-discovery)。
 - **人类始终在环。** 审批门控工具，带清单摘要和每会话的 `ask`/`auto` 模式；当无法联系到人类时，调用被拒绝，绝不静默允许。参见[审批](docs/MANUAL.md#approvals)。
-- **可选的命令围栏，诚实标注。** 可选的 Linux shell 守护在 bubblewrap 下以两种 reach 之一运行 `bash`——`compat`（主机可读、写入受限）或 `strict`（仅工作区与已批准根）——而每对话沙箱策略（人类专属、带 revision、出生时继承）让前台 `bash` 调用以 strict 运行并遮罩其 deny 模式。文件系统工具目前不受管辖，回读也如实说明；参见[Shell guard and read masks](docs/MANUAL.md#shell-guard-and-read-masks)。
+- **可选的命令围栏，诚实标注。** 可选的 Linux shell 守护在 bubblewrap 下以两种 reach 之一运行 `bash`——`compat`（主机可读、写入受限）或 `strict`（仅工作区与已批准根）——而每对话沙箱策略（人类专属、带 revision、出生时继承）让前台 `bash` 调用以 strict 运行并遮罩其 deny 模式。进程内的文件系统工具（`read`、`edit`、`write`、`replace_across`、`undo_last_edit`、`grep`、`files`）执行同一策略；回读仍对整个对话报告 `enforced: false`，并列出 `{filesystem, shell}` 两个 enforcement 接缝；参见[Shell guard and read masks](docs/MANUAL.md#shell-guard-and-read-masks)。
 - **多语言。** 主要是 Nim 和 Go，但没有组件绑定到某种语言：Nim、Go 和 TypeScript 的 SDK，以及一个完全不用 SDK 的树内 bash 演示（`examples/dialog`）。参见 [ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 - **总线即 API。** `niffler-tui`、桌面 UI、`cli` 和 `console` 是平等的总线客户端；多个可以同时连接，各自独立构建和安装（TUI 本身就是一个插件）。参见[启动和停止](docs/MANUAL.md#starting-and-stopping)。
 - **为长时间运行而构建。** 冻结的提示/工具前缀保持提示缓存热；持久压缩和有界溢出恢复保持会话存活；软 `/limit` 预算与硬失控防护并存。参见[上下文窗口](docs/MANUAL.md#context-window)。
@@ -34,7 +34,7 @@ Niffler 是一个极简、可自我扩展的 agent harness。核心和每项能�
 
 一行安装：`scripts/bootstrap.sh` 会找到或创建克隆、安装先决条件，然后运行 `make setup`，只构建一次优化版二进制文件，再安装 TUI 和 PATH 包装器：
 `curl -fsSL https://raw.githubusercontent.com/gokr/niffler/main/scripts/bootstrap.sh | bash`。
-以下步骤是手动开发设置（`make build` 生成调试二进制文件；安装程序使用优化的发布二进制文件）。
+以下为手动开发设置（改为构建调试二进制文件）：
 
 ```bash
 git clone https://github.com/gokr/niffler.git

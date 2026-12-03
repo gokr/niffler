@@ -391,9 +391,9 @@
         wire connects them all: JSON envelopes over NATS. So the agent can write,
         compile and spawn a new tool <em>mid-conversation</em>, and teardown is
         just <code>exit()</code>. The OS is the disposer.</p>
-      <figure class="arch" role="img" aria-label="Process anatomy of a Niffler instance: optional clients connect to one NATS bus (nats-server, one process); core (one process) supervises child component processes — store, bash, llm and systemprompt in the minimal profile, twenty-three more in a stock boot — and every conversation gets its own ephemeral session runner process.">
+      <figure class="arch" role="img" aria-label="Process anatomy of a Niffler instance: optional clients connect to one NATS bus (nats-server, one process); core (one process) supervises child component processes — store, bash, llm and systemprompt in the minimal profile, twenty-five more in a stock boot — and every conversation gets its own ephemeral session runner process.">
         <div class="diagram-scroll" tabindex="0" role="region" aria-label="Architecture diagram">
-        <svg viewBox="0 0 920 560" aria-hidden="true" focusable="false">
+        <svg viewBox="0 0 920 610" aria-hidden="true" focusable="false">
           <text class="a-tag" x="40" y="24">CLIENTS — THIN ATTACHERS, ANY NUMBER AT ONCE</text>
           <g class="a-client"><rect x="180" y="36" width="170" height="40" rx="8"/><text x="265" y="61">niffler-tui</text></g>
           <g class="a-client"><rect x="380" y="36" width="170" height="40" rx="8"/><text x="465" y="61">cli · console</text></g>
@@ -405,7 +405,7 @@
           <path class="a-drop" d="M155 110v50"/>
           <g class="a-box a-min"><rect x="40" y="160" width="230" height="64" rx="8"/><text class="a-t" x="55" y="187">core · 1 process</text><text class="a-sub" x="55" y="207">supervisor · dispatch · catalog</text></g>
           <path class="a-drop" d="M600 110v40"/>
-          <rect class="a-frame" x="320" y="150" width="560" height="370" rx="10"/>
+          <rect class="a-frame" x="320" y="150" width="560" height="400" rx="10"/>
           <text class="a-tag" x="336" y="176">COMPONENTS — CHILD PROCESSES OF CORE</text>
           <g class="a-chip a-min"><rect x="336" y="188" width="123" height="32" rx="6"/><text x="397.5" y="209">store</text></g>
           <g class="a-chip a-min"><rect x="467" y="188" width="123" height="32" rx="6"/><text x="528.5" y="209">bash</text></g>
@@ -434,10 +434,12 @@
           <g class="a-chip"><rect x="336" y="408" width="99" height="32" rx="6"/><text x="385.5" y="429">recall</text></g>
           <g class="a-chip"><rect x="443" y="408" width="99" height="32" rx="6"/><text x="492.5" y="429">repomap</text></g>
           <g class="a-chip"><rect x="550" y="408" width="99" height="32" rx="6"/><text x="599.5" y="429">skills</text></g>
-          <g class="a-chip a-more"><rect x="657" y="408" width="206" height="32" rx="6"/><text x="760" y="429">your tool → spawn</text></g>
-          <g class="a-chip a-more"><rect x="336" y="463" width="99" height="32" rx="6"/><text x="385.5" y="484">fleet</text></g>
-          <g class="a-chip a-more"><rect x="443" y="463" width="99" height="32" rx="6"/><text x="492.5" y="484">hooks</text></g>
-          <text class="a-note" x="550" y="485">opt in (dashed), not a stock boot</text>
+          <g class="a-chip"><rect x="657" y="408" width="99" height="32" rx="6"/><text x="706.5" y="429">memory</text></g>
+          <g class="a-chip"><rect x="764" y="408" width="99" height="32" rx="6"/><text x="813.5" y="429">goal</text></g>
+          <g class="a-chip a-more"><rect x="336" y="452" width="206" height="32" rx="6"/><text x="439" y="473">your tool → spawn</text></g>
+          <g class="a-chip a-more"><rect x="336" y="496" width="99" height="32" rx="6"/><text x="385.5" y="517">fleet</text></g>
+          <g class="a-chip a-more"><rect x="443" y="496" width="99" height="32" rx="6"/><text x="492.5" y="517">hooks</text></g>
+          <text class="a-note" x="550" y="518">opt in (dashed), not a stock boot</text>
           <rect class="a-frame" x="40" y="286" width="230" height="136" rx="10"/>
           <text class="a-tag" x="56" y="312">SESSION RUNNERS · EPHEMERAL</text>
           <g class="a-chip"><rect x="56" y="324" width="198" height="26" rx="6"/><text x="155" y="342">session conv-a4f…</text></g>
@@ -445,8 +447,8 @@
           <g class="a-chip"><rect x="56" y="388" width="198" height="26" rx="6"/><text x="155" y="406">session conv-77b…</text></g>
           <path class="a-sup" d="M155 224v62"/>
           <path class="a-drop a-dash" d="M40 354h-14V110"/>
-          <text class="a-note" x="336" y="527">27 components · 30 processes · dashed: Fleet + hooks opt in</text>
-          <text class="a-note a-totals" x="40" y="550">minimal: 6 processes · stock: 32 (nats + core + 30) · +1 runner per conversation</text>
+          <text class="a-note" x="336" y="570">29 components · 32 processes · dashed: Fleet + hooks opt in</text>
+          <text class="a-note a-totals" x="40" y="593">minimal: 6 processes · stock: 34 (nats + core + 32) · +1 runner per conversation</text>
         </svg>
         </div>
         <figcaption class="scroll-hint" data-i18n="scroll.hint">Scroll sideways to explore →</figcaption>
@@ -458,8 +460,8 @@
           <span class="inv-v">nats-server · core · store · bash · llm · systemprompt</span>
         </div>
         <div class="inv-row">
-          <span class="inv-k" data-i18n="un.inv2">stock boot · +23 above minimal</span>
-          <span class="inv-v">builder · plugins · config · skills · recall · compaction · fetch · jev · models · provider · grep ×4 · mcp · edit · locks · lsp · repomap · processes · git · observe · logfile · agent · expert · fabric</span>
+          <span class="inv-k" data-i18n="un.inv2">stock boot · +25 above minimal</span>
+          <span class="inv-v">builder · plugins · config · skills · recall · memory · goal · compaction · fetch · jev · models · provider · grep ×4 · mcp · edit · locks · lsp · repomap · processes · git · observe · logfile · agent · expert · fabric</span>
         </div>
         <div class="inv-row">
           <span class="inv-k" data-i18n="un.inv3">+10 more ship in the box</span>

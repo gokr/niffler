@@ -48,7 +48,10 @@ home.
   readable, writes confined) or `strict` (workspace and approved roots only) —
   and a per-conversation sandbox policy (human-only, revisioned, inherited at
   birth) makes a foreground `bash` call strict with its deny patterns masked.
-  The filesystem tools are not governed yet and the readback says so; see
+  The in-process file tools (`read`, `edit`, `write`, `replace_across`,
+  `undo_last_edit`, `grep`, `files`) enforce the same policy; the readback keeps
+  `enforced: false` for the conversation as a whole and names the
+  `{filesystem, shell}` seams. See
   [shell guard and read masks](docs/MANUAL.md#shell-guard-and-read-masks).
 - **Polyglot.** Mostly Nim and Go, but no component is bound to a language:
   SDKs for Nim, Go and TypeScript, and an in-tree bash demo (`examples/dialog`)

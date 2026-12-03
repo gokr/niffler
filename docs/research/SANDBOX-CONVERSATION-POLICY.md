@@ -1,13 +1,18 @@
 # Conversation sandbox — agreed contract and implementation sequence
 
-Status: agreed design, and **items 1, 2 and 4 are implemented on `main`** — the
+Status: agreed design, and **items 1–4 are implemented on `main`** — the
 versioned snapshot model (`sdk/niffler/sandboxpolicy.nim`), the persisted
 per-conversation policy with its human-only `session {sandbox}` control,
-uniform dispatch propagation, birth inheritance, and strict Linux `bash`
-enforcement of write roots and deny patterns. Readbacks still say
-`enforced: false` and `state: "configured"` because this contract's last
-enforcement item — the filesystem tools — is not built. What is shipped and
-what is only promised is recorded stage by stage in
+uniform dispatch propagation, birth inheritance, strict Linux `bash`
+enforcement of write roots and deny patterns, and — since issue #91 item 3 —
+the in-process file tools (`read`, `edit`, `write`, `replace_across`,
+`undo_last_edit`, `grep`, `files`) enforcing the same policy through
+`sdk/niffler/fsgate.nim`. Readbacks still say `enforced: false` and
+`state: "configured"` for the conversation as a whole and name the enforcing
+halves in `seams {filesystem, shell}`; other readers (`git`, `lsp`, `repomap`,
+MCP servers, the builder) keep their existing reach until they declare
+`x-harness.sandbox`. What is shipped and what is only promised is recorded
+stage by stage in
 [SANDBOX-NEXT-SLICE.md](SANDBOX-NEXT-SLICE.md); current `bash` behavior is in
 SANDBOX-BASH-STATUS.md. `/roots` continues to use the same codec for durable
 granted-root records with agent grant inheritance; that is still not the sandbox
@@ -408,7 +413,8 @@ source remains a deployment risk the policy cannot fix.
 
 ## Implementation slices
 
-These enumerate the target, not completed work. The immediate delivery order in
+These enumerate the target; the status banner records what has landed. The
+immediate delivery order in
 [SANDBOX-NEXT-SLICE.md](SANDBOX-NEXT-SLICE.md) splits policy propagation out of
 slice 2, then stages strict Linux bash before full filesystem enforcement.
 Partial delivery must report configured/not-enforced or shell-only scope; it
