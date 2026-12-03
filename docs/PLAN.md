@@ -644,9 +644,10 @@ calibration, not code.
 The current order is at the top of this document: Fleet acceptance and
 memory validation in real use, then the remaining sandbox boundary work
 informed by those results. Worktree creation, the stop hotfix and the sandbox
-foundation (pillar 3 items 1, 2 and 4) have landed; their remaining gaps are not
-new implementation milestones. Filesystem enforcement (item 3) and
-per-capability network permission are the next boundary work. Pillar 4's
+foundation (pillar 3 items 1–4) have landed; their remaining gaps are not
+new implementation milestones. Extending filesystem enforcement to the
+remaining readers and per-capability network permission are the next boundary
+work. Pillar 4's
 `answerNow` snapshot class can land independently; its durable control queue and
 client rendering remain proposed. Client version and release scope are not
 predetermined.
