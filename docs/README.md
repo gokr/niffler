@@ -25,10 +25,13 @@ material across them.
   Coordination is not filesystem authorization or OS fencing.
 - **Sandboxing:** [current experimental behavior](research/SANDBOX-BASH-STATUS.md)
   versus [agreed conversation-policy target](research/SANDBOX-CONVERSATION-POLICY.md).
-  Persisted conversation policy, uniform dispatch propagation and strict Linux
-  `bash` reach are implemented; the filesystem tools are not governed yet, so a
-  readback still says `enforced: false`. The older sandbox notes retain
-  superseded proposals, not current promises.
+  Persisted conversation policy, uniform dispatch propagation, strict Linux
+  `bash` reach and the in-process file tools that enforce it are implemented; a
+  readback still says `enforced: false` for the conversation as a whole and
+  names the `{filesystem, shell}` seams. Other readers (`git`, `lsp`, `repomap`,
+  MCP servers, the builder) keep their existing reach until they declare
+  `x-harness.sandbox`. The older sandbox notes retain superseded proposals, not
+  current promises.
 - **Memory:** [long-term memory chapter](MANUAL.md#long-term-memory), the
   [design record](research/MEMORY.md) and the
   [milestone status](MEMORY-MILESTONE.md). Text recall, semantic retrieval,

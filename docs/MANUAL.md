@@ -1745,7 +1745,9 @@ separate replaceable component — [COMPACTION.md](COMPACTION.md)):
   `NIF_COMPACTION_MAX_SUMMARY_TOKENS` bound each attempt. The seam is a
   versioned contract: a candidate tool is called with `{version: 1, sessionId,
   attemptId, trigger, snapshot: {ref, generation, canonicalHigh, digest},
-  budget: {…}}` and answers either `{version: 1, status: "declined", attemptId,
+  budget: {…}}` — plus an optional `goal: {text, authoritative: true,
+  revision}` when the conversation's objective governs — and answers either
+  `{version: 1, status: "declined", attemptId,
   reason}` with one of the three stable reasons (`no-useful-cut`,
   `input-budget-exceeded`, `indivisible`), or `{version: 1, status:
   "candidate", attemptId, baseGeneration, snapshotDigest, cutBefore, covered,

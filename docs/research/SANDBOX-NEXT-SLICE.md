@@ -18,11 +18,13 @@ testable changes. [SANDBOX-CONVERSATION-POLICY.md](SANDBOX-CONVERSATION-POLICY.m
 owns the target policy; [SANDBOX-BASH-STATUS.md](SANDBOX-BASH-STATUS.md) owns
 current behavior.
 
-> **Claim boundary:** the merge gate below is satisfied for stages A–C. It is
-> still not a security boundary for a conversation: the filesystem tools are
-> unconfined and every readback says `enforced: false`. Do not shorten the
-> milestone to "sandboxed" — that word would cover `read`, `grep` and `edit`,
-> which no policy governs yet.
+> **Claim boundary:** the merge gate below is satisfied for stages A–D, and the
+> in-process file tools now enforce the same policy (issue #91 item 3). It is
+> still not a security boundary for a conversation: the other readers (`git`,
+> `lsp`, `repomap`, MCP servers, the builder) remain outside the policy, and
+> every readback still says `enforced: false` for the conversation as a whole.
+> Do not shorten the milestone to "sandboxed" while those readers keep their
+> reach.
 
 Implemented (stage A, `core/dispatch.nim` + `core/conversation.nim`,
 contract: `tests/t_sandbox_conversation.nim`): a per-conversation policy
@@ -37,7 +39,8 @@ read, because unreadable is not root); birth inheritance through the hidden
 every dispatch path and stage C makes a policy-enabled foreground `bash` run
 confined; both are described below. **Whole-conversation enforcement is still
 not claimed**: readbacks report `enforced: false` and `state: "configured"`
-because the filesystem tools are ungoverned.
+because the other readers (`git`, `lsp`, `repomap`, MCP servers, the builder)
+remain ungoverned.
 
 ### Stage B — what now travels with a dispatch
 
@@ -122,8 +125,10 @@ Honest limits, each a named follow-on rather than an implied gap:
 - **Linux only.** Seatbelt is unimplemented, so "sandboxed" stays a Linux claim.
 - **The runtime allow-list is a starting point for review**, not a settled
   answer: a toolchain under `/usr/local` or nix needs an explicit `--allow`.
-- **Not the filesystem tools.** read/grep/edit/write still act under the
-  workspace set, not this policy; item 3 of the pillar remains a release gate.
+- **Not the other readers.** `read`, `edit`, `write`, `replace_across`,
+  `undo_last_edit`, `grep` and `files` now act on this policy through
+  `sdk/niffler/fsgate.nim`; `git`, `lsp`, `repomap`, MCP servers and the builder
+  keep their existing reach until each declares `x-harness.sandbox`.
 - **Denies are exact-path masks**, so a recursive deny rule is not expressible.
 - **Check-then-open is not race-safe**; masks are a boundary against mistakes
   and ordinary probing, not a confidentiality model against a hostile process.
@@ -137,8 +142,9 @@ revisioned policy and child inheritance under store read/write failure; distinct
 read and write roots and deny precedence; serial, parallel, invoke and nested
 propagation; and an actual session-driven foreground bash launch with positive
 workspace and negative host controls. Unsupported requested restrictions refuse
-before execution, never silently run with weaker protection. Status says
-shell-only, not whole-conversation confinement.
+before execution, never silently run with weaker protection. Status still says
+`enforced: false` for the whole conversation and names the
+`{filesystem, shell}` seams; the other readers are not yet confined.
 
 The user has decided sandboxed network defaults to off, with fetch and bash
 permissions separate; network-capable tools are not yet governed by that target.
@@ -157,8 +163,9 @@ foreground Linux bash. Do not turn these into one large PR.
 | C: strict bash | this acknowledged foreground shell launch uses approved data roots plus reviewed runtime roots, private scratch and network isolation | filesystem tools, trusted infrastructure or approved unconfined tools being sandboxed |
 
 A configured `enabled` bit is not `applied`. Whole-conversation enablement must
-not be advertised as enforced until the filesystem and conditional-tool gates
-also land. Fleet's sandbox verdict stays unavailable until its full contract is
+not be advertised as enforced until the remaining readers (`git`, `lsp`,
+`repomap`, MCP servers, the builder) and conditional-tool gates also land.
+Fleet's sandbox verdict stays unavailable until its full contract is
 met. Neither a working backend probe nor an approval proves confinement.
 
 ## Before code: authority and decisions
@@ -296,14 +303,14 @@ Tests (extend `t_sandbox` and `t_bash_guard`):
 
 ## Completion, follow-ons and validation
 
-Filesystem enforcement is the next mandatory slice, not a solved problem from
-reusing `readscope`: current grep filtering can read before filtering results,
-and global exact-path masks do not implement per-conversation read roots.
-Audit traversal, batches, caches, diff/undo output, new-file parents, hard links
-and lazy instructions before claiming a boundary. Then land conditional
-escape-tool grants, the remaining hardening matrix, Fleet integration and
-Seatbelt on actual Mac hardware. Do not remove existing mask protections without
-an explicit migration and sandbox-off regression tests.
+Filesystem enforcement has landed (issue #91 item 3): the file tools check
+traversal, batches, diff/undo output, new-file parents and lazy instructions
+through `sdk/niffler/fsgate.nim`, and a hard link outside the roots remains
+uncovered. The remaining mandatory work is extending the declaration to the
+other readers (`git`, `lsp`, `repomap`, MCP servers, the builder). Then land
+conditional escape-tool grants, the remaining hardening matrix, Fleet
+integration and Seatbelt on actual Mac hardware. Do not remove existing mask
+protections without an explicit migration and sandbox-off regression tests.
 
 For each implementation stage, run its narrowest Makefile contract targets;
 for SDK/dispatch changes use `make build && make test`, with the full server
