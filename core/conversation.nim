@@ -3096,6 +3096,26 @@ proc commitToolItem(ct: CoreTools, p: var Persister,
   # purpose — if the append fails, the record staying is correct (the result is
   # not durable, so the loss IS still open).
   ct.settleToolIntent(p.convId, turnId, it.id)
+  # …and record what the host OBSERVED, as durable evidence for a later
+  # completion claim (issue #151). The intent record above is a WINDOW marker
+  # (deleted at this moment); the receipt is the opposite — it is kept, because
+  # it is the only thing that can answer "did this child really run that
+  # command?" after the transcript has been summarized or trimmed away.
+  #
+  # Written here, at the settle point, for the same reason the intent is
+  # deleted here: this is the one moment both the resolved schema (effect,
+  # replay) and the outcome are in hand. A failure is silent — evidence is
+  # best-effort, and the adjudicator's absence case is "cannot be checked".
+  block:
+    let schema = ct.cat.toolSchema(it.name)
+    var effect = "write"
+    var replay = "never"
+    if schema != nil and schema{"x-harness"} != nil:
+      let xh = schema["x-harness"]
+      if xh{"effect"} != nil: effect = xh{"effect"}.getStr("write")
+      if xh{"replay"} != nil: replay = xh{"replay"}.getStr("never")
+    ct.recordToolReceipt(turnId, it.id, it.name, it.args, oc.ok, effect,
+                         replay, (if oc.ok: "" else: oc.error))
   if resultImages.refs.len > 0:
     # Materialize into the projection through the ONE shared rule: the newest
     # images within the budget carry their data URL, an older one gets the
