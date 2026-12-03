@@ -634,6 +634,100 @@ proc loadToolIntents*(ct: CoreTools, convId: string): JsonNode =
   except CatchableError:
     result = newJObject()
 
+const toolReceiptKind* = "toolreceipt"
+  ## One doc per SETTLED tool call that the host actually observed (issue #151):
+  ## id = `<convId>:<turnId>:<callId>`, so it sorts beside its intent record and
+  ## the conversation's own sweep reclaims it.
+  ##
+  ## Unlike `toolintent` (a WINDOW marker, deleted once the result commits), a
+  ## receipt is KEPT: it is the durable answer to "did this child really run
+  ## that command / write that file?", and the evidence a completion claim is
+  ## adjudicated against. It holds only what the adjudicator needs — the tool,
+  ## its normalized path-shaped argument, the command's leading token and the
+  ## outcome — never the raw arguments: a receipt is evidence for a REVIEWER,
+  ## not a second transcript.
+  ##
+  ## Scope: write-effect and command tools only. A `read` receipt would let a
+  ## child "corroborate" a read it never did, and nothing reads one.
+
+proc toolReceiptId*(convId, turnId, callId: string): string =
+  convId & ":" & turnId & ":" & callId
+
+proc receiptCandidate*(tool: string, args: JsonNode, ok: bool):
+    tuple[kind, path, command: string] =
+  ## What (if anything) to record about this call. Deliberately narrow and
+  ## DATA-driven — a per-tool `case` in core would put component knowledge
+  ## where the architecture forbids it, so this reads the two schema
+  ## declarations that already exist (`x-harness.effect`, `x-harness.workspace`)
+  ## and derives the rest from the tool's arguments.
+  result.kind = ""
+  if args == nil or args.kind != JObject: return
+  # A command receipt: the command's leading token, which is what a claim names.
+  let cmd = args{"command"}.getStr("")
+  if cmd.len > 0:
+    result.kind = "command"
+    let toks = cmd.strip().splitWhitespace()
+    if toks.len > 0: result.command = toks[0]
+    return
+  # A write receipt: the first path-shaped argument. `x-harness.workspace`
+  # names those fields; without it nothing path-shaped is inferred, because a
+  # guessed path is worse than no receipt.
+  for field in ["path", "file", "target"]:
+    let v = args{field}.getStr("")
+    if v.len > 0:
+      result.kind = "write"
+      result.path = v
+      return
+  let paths = args{"paths"}
+  if paths != nil and paths.kind == JArray and paths.len > 0:
+    result.kind = "write"
+    result.path = paths[0].getStr("")
+
+proc recordToolReceipt*(ct: CoreTools, turnId, callId, tool: string,
+                        args: JsonNode, ok: bool, effect, replay: string,
+                        error: string) =
+  ## Persist what the host OBSERVED about a settled call (issue #151).
+  ##
+  ## Best-effort by construction, exactly like the intent record: evidence is a
+  ## convenience for the adjudicator, and a store refusal must never fail a
+  ## working turn. Absence then reads as "cannot be checked" — never as
+  ## "contradicted" — which is the honest answer.
+  ##
+  ## Only a WRITE-effect or command tool produces one, and only path-shaped
+  ## arguments are kept.
+  if ct.nested == nil or ct.nested.session.len == 0: return
+  let cand = receiptCandidate(tool, args, ok)
+  if cand.kind.len == 0: return
+  try:
+    var doc = %*{"kind": cand.kind, "tool": tool, "ok": ok,
+                 "callId": callId, "turnId": turnId,
+                 "effect": effect, "replay": replay, "at": epochTime()}
+    if cand.path.len > 0: doc["path"] = %cand.path
+    if cand.command.len > 0: doc["command"] = %cand.command
+    if cand.kind == "command": doc["failedCmd"] = %(not ok)
+    if error.len > 0: doc["error"] = %error
+    discard ct.storePutRev(toolReceiptKind,
+      toolReceiptId(ct.nested.session, turnId, callId), doc,
+      expectRev = 0, timeoutMs = 2000)
+  except CatchableError:
+    discard
+
+proc loadToolReceipts*(ct: CoreTools, convId: string,
+                       limit = 400): seq[JsonNode] =
+  ## Every receipt the host kept for this conversation, oldest first. An
+  ## unreachable store answers empty, so the adjudicator reports
+  ## "cannot be checked" rather than accusing anyone.
+  result = @[]
+  if convId.len == 0: return
+  try:
+    for item in ct.storeListAll(toolReceiptKind, convId & ":"):
+      let v = item{"value"}
+      if v != nil and v.kind == JObject: result.add v
+  except CatchableError:
+    discard
+  if result.len > limit:
+    result = result[result.len - limit .. ^1]
+
 proc settleToolIntent*(ct: CoreTools, convId, turnId, callId: string) =
   ## Delete one record once its result has been committed: from that moment the
   ## transcript is the record, and a leftover entry would make the next load
@@ -1188,7 +1282,8 @@ proc handleCoreTool*(ct: CoreTools, tool: string, args: JsonNode): JsonNode =
       # `toolintent` belongs here too: its records are addressed under the
       # conversation id, and a leaked one would make this conversation's id
       # report a dispatch that belongs to history nobody can read any more.
-      for kind in ["edit-undo", "edit-seen", "diagnostic", toolIntentKind]:
+      for kind in ["edit-undo", "edit-seen", "diagnostic", toolIntentKind,
+                   toolReceiptKind]:
         for item in ct.storeListAll(kind, sessionId & ":"):
           try:
             discard ct.dispatchToolCall("del",

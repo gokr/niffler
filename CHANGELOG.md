@@ -8,6 +8,30 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A subagent's completion claim is now checked against what the host actually
+  observed** (issue #151). A child settled with prose and nothing verified it:
+  "ran the suite, all green" or "wrote docs/WIRE.md" was believed whether or not
+  the harness ever saw that command or that write. Two halves close that. Core
+  now records a durable **receipt** per settled write-effect or command call
+  (kind `toolreceipt`) holding only what a reviewer needs — the tool, its
+  normalized path or the command's leading token, the outcome — never the raw
+  arguments; unlike the `toolintent` window marker it is KEPT, because it
+  answers "did this child really run that?" after the transcript has been
+  summarized away. The `agent` component then judges the claim against those
+  receipts before the parent sees it, and the order is the contract: adjudicated
+  verdict first, then the child's prose. Verdicts are `corroborated` /
+  `contradicted` / `unverified`, and `false_completions` counts the claims a
+  receipt refuted.
+  Three rules, each because the opposite would be worse than saying nothing: a
+  verdict **downgrades and never raises a status** (so a stranded turn is
+  impossible on the settlement path); uncovered means **unverified, never
+  verified**; and a child **cannot corroborate itself** — a path its own frozen
+  tool surface could not have written makes a claim unverified *by
+  construction*, because "contradicted" would be an accusation the host cannot
+  make. A receipt class that is EMPTY cannot refute anything either (the write
+  is best-effort), which is why absence reports "cannot be checked". A
+  prose-only or advisory child settles byte-for-byte as before.
+
 - **A durable objective record, so compaction cites the goal instead of
   paraphrasing it** (issue #52). A checkpoint is a model's summary of history;
   summarize a summary three times and each pass is faithful to the previous
