@@ -342,6 +342,76 @@ proc main() =
         resCat{"resources"}[0]{"loaded"}.getBool(false), $resCat)
   removeDir(root / ".agents" / "skills" / "ledgerskill")
 
+  # --- the ledger is swept with the conversation that owns it --------------
+  # A `skill-load` record outlives the load by design, so `conversation_delete`
+  # is the only thing that reclaims it — the same reason `toolintent` and
+  # `toolreceipt` are swept (tests/t_toolintent.nim, t_evidence.nim). Without
+  # the sweep a deleted conversation strands its ledger forever, and a REUSED
+  # conversation id would be told it already holds a body that was never
+  # delivered to it: a wrong answer, not just a leak. `conversation_delete`
+  # lives in core, so this half boots a real harness around the component
+  # rather than the bare one the rest of this suite uses.
+  let sandbox = newCoreSandbox("skills-sweep", ["store", "skills"])
+  defer:
+    if getEnv("NIF_TEST_KEEP") == "1":
+      echo "kept test sandbox: " & sandbox.root
+    else:
+      removeDir(sandbox.root)
+  writeSkill(sandbox.root / ".agents" / "skills" / "sweepskill",
+             "sweepskill", "Sweep fixture skill", "SWEEP-BODY")
+  let (sweepServer, sweepUrl) = startNats()
+  defer: stopServer(sweepServer)
+  var sweepNc = waitConnect(sweepUrl)
+  defer: sweepNc.close()
+  let sweepCore = startComponent(sandbox.sandboxBin("niffler"), sweepUrl,
+    root = sandbox.root,
+    extra = @[("NIF_AUTO_APPROVE", "1")],
+    logFile = sandbox.root / "var" / "test-logs" / "core.log")
+  defer: stopProcess(sweepCore)
+  # Read readiness from core's CATALOG, not from `reg.publish`: a component that
+  # announces before this process subscribes is invisible to waitRegistered
+  # (the helper says so), and `skills` announces within milliseconds.
+  proc inCatalog(name: string, secs = 30): bool =
+    for _ in 0 ..< secs * 5:
+      try:
+        let snap = call(sweepNc, "core", "catalog", %*{"op": "components"},
+                        5_000)
+        if snap{"components"}{name} != nil: return true
+      except CatchableError:
+        discard
+      sleep(200)
+    false
+  doAssert inCatalog("store"), "sandbox store did not register"
+  doAssert inCatalog("skills"), "sandbox skills did not register"
+  const doomed = "conv-sweep-a"
+  let sweepLoad = call(sweepNc, "skills", "skill_load",
+                       %*{"name": "sweepskill",
+                          "__session": {"session": doomed}}, 15_000)
+  check("the doomed conversation is served the body",
+        sweepLoad{"alreadyLoaded"}.getBool(true) == false and
+        sweepLoad{"content"}.getStr("") == "SWEEP-BODY", $sweepLoad)
+  let beforeSweep = call(sweepNc, "store", "list",
+    %*{"kind": "skill-load", "idPrefix": doomed & ":", "limit": 100},
+    10_000)
+  check("a ledger record exists for the doomed conversation",
+        beforeSweep{"items"}.len > 0, $beforeSweep)
+  discard call(sweepNc, "core", "conversation_delete",
+               %*{"sessionId": doomed}, 60_000)
+  let afterSweep = call(sweepNc, "store", "list",
+    %*{"kind": "skill-load", "idPrefix": doomed & ":", "limit": 100},
+    10_000)
+  check("conversation_delete sweeps the skills load ledger",
+        afterSweep{"items"} == nil or afterSweep["items"].len == 0,
+        $afterSweep)
+  # The consequence, not just the absence of a document: a reused id must not
+  # inherit the deleted conversation's dismissals.
+  let reused = call(sweepNc, "skills", "skill_load",
+                    %*{"name": "sweepskill",
+                       "__session": {"session": doomed}}, 15_000)
+  check("a reused conversation id is served the body again, not dismissed",
+        reused{"alreadyLoaded"}.getBool(true) == false and
+        reused{"content"}.getStr("") == "SWEEP-BODY", $reused)
+
   # --- install from a local git repo ----------------------------------------
   let many = call(nc, "skills", "skill_install",
                   %*{"repo": "file://" & repoDir})
