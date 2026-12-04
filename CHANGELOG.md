@@ -120,6 +120,12 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The website's architecture diagram and stock inventory now match the
+  shipped component set.** The diagram and front-page inventory still depicted
+  the pre-`goal` set and omitted `memory`; both are now drawn and listed, and
+  the totals are corrected to 29 stock components and 32 component processes
+  (34 including `nats` and `core`), matching `manifest.yaml`. The stock-boot
+  ratio and the en/zh/zh-TW copy now read "+25 above minimal".
 - **The required Nim version is now 2.4.2**, the toolchain this release's gate
   and CI exercised (2.2.12 was the last required). A contributor on 2.2.x now
   gets a `nimble` error instead of a toolchain that builds but is no longer what
