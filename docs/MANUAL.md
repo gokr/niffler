@@ -5782,7 +5782,9 @@ make von-up         # enable the supervised Von launcher (persisted spawn
                     # record; `make von-down` removes it again)
 make test           # the full gate: the bus-contract suite (Nim/Go only)
 make test-server    # the bus-contract suite alone (each test owns a private bus)
-make doctor         # check prerequisites
+make doctor         # report prerequisites and optional capabilities
+make doctor-build   # fail if build prerequisites are missing; no binaries needed
+make doctor-runtime # check shipped and registered executable files; no restart
 make ram            # RAM of running stacks (harness + components + nats + clients)
 make down-here      # stop this checkout's harness, components and spawned bus
                     # only — bench worktrees and other clones survive

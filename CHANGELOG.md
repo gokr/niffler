@@ -8,6 +8,11 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `make doctor-build` checks build prerequisites without compiling anything.
+  `make doctor-runtime` checks shipped, installed-plugin and persisted spawn
+  executables, names missing files and suggests repairs. A stopped or foreign
+  harness leaves registry health unknown rather than reporting it healthy.
+
 - **A subagent's completion claim is now checked against what the host actually
   observed** (issue #151). A child settled with prose and nothing verified it:
   "ran the suite, all green" or "wrote docs/WIRE.md" was believed whether or not

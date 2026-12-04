@@ -57,12 +57,13 @@ smoke test so each selects the intended binaries.
   LSPs, embedding weights and other extras explicit. Treat optional shell
   confinement as a separately reported capability; don't claim it is available
   without the backend probe.
-- `make doctor`: distinguish build prerequisites, installed-runtime health,
-  and optional capabilities. Offer a build check that works before any binary
-  exists and a runtime check that reports missing shipped or registered plugin
-  binaries. Exit nonzero for errors in the selected check, not optional gaps.
-  If the registry cannot be read, report **unknown**, not healthy. Suggest the
-  existing plugin repair path; `doctor` should not build, install or start it.
+- **Implemented:** `make doctor-build` checks build prerequisites without
+  needing compiled binaries; `make doctor-runtime` checks Make-owned shipped
+  executables and the installed plugin and spawn records on this checkout's
+  live harness. Both exit nonzero on errors. Runtime reports **unknown** for an
+  unreadable registry and suggests `plugin_update` for missing plugin binaries.
+  Neither target builds, installs, starts or repairs anything. Plain
+  `make doctor` remains the informational report, including optional capabilities.
 - Keep one bootstrap orchestrator and let it call the same setup, build and
   installation steps a maintainer can invoke directly. Keep tag resolution,
   headless/no-prompt controls and existing `.env` preservation. Group the

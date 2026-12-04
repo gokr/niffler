@@ -51,7 +51,10 @@ niffler-tui                   # terminal chat; boots this clone's harness
 
 存在一個以 Wails 為基礎的桌面 UI，但它是位於獨立儲存庫中的**實驗性副專案**——[gokr/niffler-ui](https://github.com/gokr/niffler-ui)。它目前無人維護，也落後於 `niffler-tui`，因此本 harness 既不建置、也不安裝、也不測試它（`make install-ui` 已移除；若想把玩，仍可用 `cli install gokr/niffler-ui` 以套件方式取得）。
 
-`make doctor` 會檢查先決條件；`make down-here` 只會停止此複本的行程。
+`make doctor` 回報先決條件和選用功能。`make doctor-build` 在編譯前檢查建置相依項目；
+`make doctor-runtime` 檢查隨附元件、已安裝外掛和已登記元件的可執行檔。
+後者需要目前檢出正在執行的 harness 才能讀取登記記錄，不會啟動或修復任何元件。
+`make down-here` 只會停止此複本的行程。
 
 測試：`make test` 是完整的程式碼閘門（匯流排契約測試套件加 Go 單元測試，見下方命令表）；`make test-bench` 單獨涵蓋 Node 基準適配器測試；`make gotest` 執行 Go 測試、vet 與競態檢查。
 

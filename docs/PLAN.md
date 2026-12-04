@@ -32,6 +32,11 @@ branches are independent and are not counted as merged until they land on main.
 
 ## Current priorities
 
+Installer follow-up: `make doctor-build` checks prerequisites and
+`make doctor-runtime` reports missing shipped, plugin and spawn executables
+without starting a harness. Build staging and focused-test rule consolidation
+remain open; see [INSTALL-SIMPLIFICATION.md](INSTALL-SIMPLIFICATION.md).
+
 1. **Finalize Fleet in its own worktree:** verify the current worker and client
    versions, then, with operator authorization, exercise a real delegated goal,
    paged report, continuation and live remote cancellation. Fix the actual

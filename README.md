@@ -122,8 +122,11 @@ It is unmaintained right now and behind `niffler-tui`, so this harness neither
 builds, installs nor tests it (`make install-ui` is gone; `cli install
 gokr/niffler-ui` can still fetch it as a package if you want to poke at it).
 
-`make doctor` inspects prerequisites; `make down-here` stops only this clone's
-processes.
+`make doctor` reports prerequisites and optional capabilities. Use
+`make doctor-build` to check build prerequisites before compiling, or
+`make doctor-runtime` to check shipped and registered executables. The latter
+needs this checkout's live harness to verify the registry; it never starts or
+repairs anything. `make down-here` stops only this clone's processes.
 
 Testing is covered by the command table below: `make test` is the complete
 code gate; `make test-bench` covers the Node bench adapters separately.

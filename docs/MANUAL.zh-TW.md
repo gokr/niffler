@@ -3227,7 +3227,9 @@ make von-up         # 啟用受監督的 Von 啟動器（持久化 spawn 記錄�
                     # `make von-down` 再次移除）
 make test           # the full gate: the bus-contract suite
 make test-server    # the bus-contract suite alone (each test owns a private bus)
-make doctor         # check prerequisites
+make doctor         # 回報先決條件和選用功能
+make doctor-build   # 檢查建置相依項目，無需先編譯
+make doctor-runtime # 檢查隨附和登記的可執行檔，不重新啟動
 make ram            # RAM of running stacks (harness + components + nats + clients)
 make down-here      # stop this checkout's harness, components and spawned bus
                     # only — bench worktrees and other clones survive
