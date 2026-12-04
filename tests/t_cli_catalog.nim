@@ -131,6 +131,58 @@ proc main() =
     check("install replaces stale membership with a fresh accepted snapshot",
           code == 0 and output.contains("replacement registered (2 tools)"), output)
 
+  block:
+    var store: ptr natsSubscription
+    doAssert natsConnection_SubscribeSync(addr store, nc.conn,
+                                          "svc.store.call") == NATS_OK
+    defer: natsSubscription_Destroy(store)
+    discard natsConnection_Flush(nc.conn)
+    writeFile(root / "present", "fixture")
+    setFilePermissions(root / "present", {fpUserRead, fpUserExec})
+    for variant in ["healthy", "missing", "foreign", "unavailable"]:
+      let cli = startComponent(cliBin, url, root = root, args = ["doctor-runtime"])
+      defer: stopProcess(cli)
+      let catalog = nextCall(core)
+      nc.publish(catalog.reply, resultEnvelope(catalog.env.id,
+        %*{"root": (if variant == "foreign": repoRoot else: root),
+           "components": {"store": ["list"]}}).encode())
+      if variant != "foreign":
+        let first = nextCall(store)
+        doAssert first.env.tool == "list" and first.env.args{"kind"}.getStr == "plugin"
+        if variant == "unavailable":
+          nc.publish(first.reply, errorEnvelope(first.env.id,
+            "unavailable", "fixture").encode())
+        else:
+          nc.publish(first.reply, resultEnvelope(first.env.id, %*{
+            "ok": true, "hasMore": true, "nextAfter": "example",
+            "items": [{"id": "example", "value": {"components": [
+              {"name": "worker", "binary": (if variant == "missing": "absent" else: "present")}
+            ]}}]}).encode())
+          let second = nextCall(store)
+          doAssert second.env.args{"after"}.getStr == "example"
+          nc.publish(second.reply, resultEnvelope(second.env.id,
+            %*{"ok": true, "hasMore": false, "items": []}).encode())
+          let spawned = nextCall(store)
+          doAssert spawned.env.args{"kind"}.getStr == "component"
+          nc.publish(spawned.reply, resultEnvelope(spawned.env.id,
+            %*{"ok": true, "hasMore": false, "items": [
+              {"id": "manual", "value": {"binary": root / "present"}}]}).encode())
+      let code = cli.waitForExit(5_000)
+      if code == -1: cli.kill()
+      let output = cli.outputStream.readAll()
+      case variant
+      of "healthy": check("doctor checks the full registry", code == 0 and
+          output.contains("OK (file check, not liveness)"), output)
+      of "missing": check("doctor names the broken plugin and suggests repair", code == 1 and
+          output.contains("plugin example / worker") and output.contains("plugin_update"), output)
+      else: check("doctor reports " & variant & " registry as unknown", code == 2 and
+          output.contains("UNKNOWN"), output)
+      if variant == "foreign":
+        var msg: ptr natsMsg
+        let status = natsSubscription_NextMsg(addr msg, store, 100)
+        if status == NATS_OK: natsMsg_Destroy(msg)
+        check("doctor does not query a foreign store", status == NATS_TIMEOUT)
+
   report("CLI CATALOG TEST")
 
 main()

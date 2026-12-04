@@ -174,6 +174,68 @@ proc cmdCatalog(nc: NatsConnection): int =
     echo comp & ": " & (if tools.len > 0: tools.join(", ") else: "(no tools)")
   return 0
 
+proc cmdDoctorRuntime(nc: NatsConnection, root: string): int =
+  ## Check artifacts against the live registry without booting or repairing it.
+  ## Never read a foreign store, even if an inherited URL pointed us there.
+  if not refreshCatalog(nc, 2_000) or servingRoot.len == 0 or
+      not dirExists(servingRoot) or expandFilename(servingRoot) != expandFilename(root):
+    raise newException(IOError, "cannot confirm this checkout's live harness")
+  if toolIndex.getOrDefault("list") != "store":
+    raise newException(IOError, "store list is not registered")
+
+  let deadline = getMonoTime() + initDuration(seconds = 5)
+  var missing = false
+  proc checkBinary(label, binary: string) =
+    if binary.len == 0:
+      raise newException(ValueError, "missing binary path in " & label)
+    let path = if binary.isAbsolute: binary else: root / binary
+    let executable = fileExists(path) and (when defined(posix):
+      posix.access(path.cstring, X_OK) == 0
+    else:
+      getFilePermissions(path) * {fpUserExec, fpGroupExec, fpOthersExec} != {})
+    if not executable:
+      echo "  MISSING or not executable: ", label, " — ", path
+      missing = true
+
+  for kind in ["plugin", "component"]:
+    var after = ""
+    while true:
+      let left = (deadline - getMonoTime()).inMilliseconds
+      if left <= 0: raise newException(IOError, "registry read timed out")
+      let page = callTool(nc, "list", %*{"kind": kind, "limit": 100, "after": after},
+                          int(left))
+      let items = page{"items"}
+      if not page{"ok"}.getBool(false) or items == nil or items.kind != JArray:
+        raise newException(IOError, "cannot read " & kind & " registry")
+      for item in items:
+        let id = item{"id"}.getStr("")
+        let value = item{"value"}
+        if id.len == 0 or value == nil or value.kind != JObject:
+          raise newException(ValueError, "invalid " & kind & " registry entry")
+        if kind == "plugin":
+          let entries = value{"components"}
+          if entries == nil or entries.kind != JArray:
+            raise newException(ValueError, "invalid component list for plugin " & id)
+          for entry in entries:
+            checkBinary("plugin " & id & " / " & entry{"name"}.getStr("?"),
+                        entry{"binary"}.getStr(""))
+        else:
+          checkBinary("spawn record " & id, value{"binary"}.getStr(""))
+      let hasMore = page{"hasMore"}
+      if hasMore == nil or hasMore.kind != JBool:
+        raise newException(ValueError, "invalid registry pagination")
+      if not hasMore.getBool(): break
+      let nextAfter = page{"nextAfter"}.getStr("")
+      if nextAfter <= after: raise newException(ValueError, "invalid registry cursor")
+      after = nextAfter
+
+  if missing:
+    echo "  Repair installed plugins with plugin_update for the named package;"
+    echo "  for other spawn records, restore the recorded binary before restarting."
+    return 1
+  echo "  Registered plugin and spawn binaries: OK (file check, not liveness)"
+  return 0
+
 proc cmdCall(nc: NatsConnection,
              tool, argsStr: string, timeoutMs: int,
              timeoutExplicit: bool): int =
@@ -903,7 +965,7 @@ proc cmdRun(opts: RunOptions): int =
   if ok: 0 else: 1
 
 proc usage() =
-  echo "usage: cli [--bus <url>] [--timeout <secs>] <catalog|call|wait|install|run> ..."
+  echo "usage: cli [--bus <url>] [--timeout <secs>] <catalog|call|wait|install|run|doctor-runtime> ..."
   echo "  --bus <url>                               attach to an explicit bus (all commands)"
   echo "  relay <port>                              raw stdio to 127.0.0.1 (POSIX, no startup)"
   echo "  catalog                                   list components and tools"
@@ -1094,6 +1156,19 @@ proc main() =
       runUsage()
       quit(2)
     quit(cmdRun(opts))
+
+  if positional[0] == "doctor-runtime":
+    let status = block:
+      try:
+        let root = harnessRoot()
+        let url = resolveCommandBusUrl(flags.getOrDefault("bus"))
+        var nc = connect(url)
+        defer: nc.close()
+        cmdDoctorRuntime(nc, root)
+      except CatchableError as e:
+        echo "  Registered plugin and spawn binaries: UNKNOWN — ", e.msg
+        2
+    quit(status)
 
   let url = resolveCommandBusUrl(flags.getOrDefault("bus"))
   var nc: NatsConnection

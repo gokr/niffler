@@ -133,7 +133,9 @@ help:
 	@echo '  test            Full gate: bus contracts + Go/vet + benchmark and fleet unit tests'
 	@echo '  test-clean      Isolated regression test for data-safe cleanup'
 	@echo '  setup           Install platform prerequisites (may use sudo/network)'
-	@echo '  doctor          Report prerequisite availability'
+	@echo '  doctor          Report prerequisites and optional capabilities'
+	@echo '  doctor-build    Check build prerequisites (no binaries required)'
+	@echo '  doctor-runtime  Check shipped and registered executables (live registry)'
 	@echo ''
 	@echo 'More: make help-tests | make help-advanced'
 	@echo 'Compatibility aliases remain available: all, release, down-here, gotest.'
@@ -929,6 +931,25 @@ define check_tool
 		echo "  $(1): MISSING — run 'make $(2)'"; \
 	fi
 endef
+
+.PHONY: doctor-build doctor-runtime
+doctor-build:
+	@bash scripts/check-nim-toolchain.sh
+	@command -v nimble >/dev/null || { echo "nimble missing — run 'make install-nim'"; exit 1; }
+	@command -v go >/dev/null || { echo "Go missing — run 'make install-go'"; exit 1; }
+	@$(MAKE) --no-print-directory check-nim-deps
+
+doctor-runtime:
+	@status=0; for bin in $(SHIPPED_BINS); do \
+		if [ ! -f "$$bin" ] || [ ! -x "$$bin" ]; then \
+			echo "  MISSING or not executable: $$bin — run 'make build'"; status=1; \
+		fi; \
+	done; \
+	if [ -x var/bin/cli ]; then \
+		NIF_ROOT="$(ROOT)" ./var/bin/cli doctor-runtime || status=1; \
+	else \
+		echo '  Registered plugin and spawn binaries: UNKNOWN — CLI unavailable'; status=1; \
+	fi; exit $$status
 
 doctor:
 	@echo "Prerequisites:"
