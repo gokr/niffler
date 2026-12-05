@@ -509,23 +509,52 @@ proc forkBlocks(msgs: seq[StoreItem]): seq[TurnBlock] =
   ## hide later turns; resynchronize at a user record without inventing a
   ## result for the lost call. User records may lack a turnId; a steer with
   ## no outstanding calls stays in the open block.
+  ##
+  ## A TURN BOUNDARY IS NOT A REASON TO DROP WHAT FOLLOWS IT. The boundary
+  ## that matters here is a turn which ended WITHOUT a closing assistant
+  ## record: every round of it cancelled, so its tool results arrived but the
+  ## assistant-without-tool_calls that would close the block never did. That
+  ## block stays open, so the NEXT turn's first assistant carries a different
+  ## turnId and hits the boundary reset — which pointed at a user record the
+  ## scan had already passed, so `cur < 0` then skipped that turn's own opening
+  ## user message and every record after it. One cancelled turn made the whole
+  ## rest of a transcript unforkable. Measured on a real conversation (244
+  ## records, several completed turns): ZERO blocks, so `/worktree add --fork`
+  ## created its tree and then refused "nothing to fork: this conversation has
+  ## no completed turn yet" — the half-done state that must not be possible.
+  ##
+  ## The fix is one rule: at a boundary with NO call outstanding, resume at the
+  ## last user record seen since the open block started (that record is the new
+  ## turn's first one, so every earlier block keeps its span). With a call still
+  ## outstanding the boundary is the mid-tool-round corruption this scan exists
+  ## to exclude, and there a full reset stays correct.
   var cur = -1
   var turnId = ""
   var pending = initHashSet[string]()
+  var lastUser = -1
   for i, item in msgs:
     let msg = item.value
     let role = msg{"role"}.getStr("")
     if role == "summary": continue
     let id = msg{"turnId"}.getStr("")
-    if role == "error" or
-        (id.len > 0 and turnId.len > 0 and id != turnId) or
-        (role == "user" and pending.len > 0):
+    if role == "error" or (role == "user" and pending.len > 0):
       cur = -1
       turnId = ""
       pending.clear()
+      lastUser = -1
+    elif id.len > 0 and turnId.len > 0 and id != turnId:
+      if pending.len == 0 and lastUser > cur:
+        cur = lastUser   # a new turn opened before the last block closed
+        turnId = ""
+      else:
+        cur = -1         # mid-tool-round corruption: exclude it entirely
+        turnId = ""
+        pending.clear()
+        lastUser = -1
     if role == "user" and cur < 0: cur = i
     if cur < 0: continue
     if id.len > 0: turnId = id
+    if role == "user": lastUser = i
     case role
     of "assistant":
       let tc = msg{"tool_calls"}
@@ -552,6 +581,7 @@ proc forkBlocks(msgs: seq[StoreItem]): seq[TurnBlock] =
     if cur < 0:
       turnId = ""
       pending.clear()
+      lastUser = -1
 
 proc forkHistory(parent, child: string; mode: string, lastK,
                  maxChars: int): tuple[ok: bool, error: string,
