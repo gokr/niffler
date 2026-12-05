@@ -200,6 +200,26 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is one block in `components/plugins/main.nim`; `t_plugins` now pins both
   halves — the commands gone, the tools present.
 
+- **`/skills`'s declaration**, for the same reason: niffler-tui hosts it as a
+  built-in, and a declaration of an identical name is shadowed silently
+  (docs/WIRE.md). `/skills-install` and `/skills-remove` stay — they add a
+  command line with a required argument and Tab completion that no built-in
+  provides. `/doctor`'s declaration goes too; its client-facing facts are on
+  the tool (`x-harness.timeoutMs`, the description).
+
+The rule this settles is now pinned rather than remembered. **A client's
+built-in may name a tool of a component Niffler ships (or `core`, or nothing),
+never an external plugin's** — a plugin is installed and removed by a human, so
+its surface must come and go with it, which is what declaring it achieves and
+what a compiled-in handler defeats. `niffler-tui`'s `tui/builtin_owner_test.go`
+enforces it (verified by injecting a `/synthetic-probe` builtin bound to
+`synthetic.synthetic_chat`, which it rejects). The remaining gap — interactive
+surfaces (pickers, forms, tables) cannot be declared at all, because the
+command model is "command line → text result" — is specified but not shipped:
+[docs/research/UI-DECLARATION.md](docs/research/UI-DECLARATION.md) proposes a
+pure-data `x-harness.ui` hint so a plugin like `synthetic` can declare its own
+UI instead of a client hardcoding it.
+
 ## [0.6.0] — 2026-11-24
 
 A conversation became harder to waste and harder to wedge. A denied approval

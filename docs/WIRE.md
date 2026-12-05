@@ -715,6 +715,35 @@ commands with its own component or package name — the MCP bridge registers
 command and the later registration is silently dropped, so keep the prefix
 root equal to the package name.
 
+**What this surface is for, and its one limitation.** It is the mechanism by
+which a plugin's commands appear in every UI with no client code — the reason
+`synthetic` needs no `niffler-tui` changes. Its invocation contract is a
+COMMAND LINE and a TEXT RESULT, so a command needing interaction (a
+selectable list, a form, a confirm step over rows) cannot be declared and has
+to be hosted by a client as a builtin. That asymmetry is safe in only one
+direction: a declared surface is republished on every `reg.publish` and so
+comes and goes with its component, while a builtin is compiled into the
+client and outlives what it calls. Three consequences are load-bearing:
+
+- **Do not declare a command a client hosts as a builtin of the SAME name.**
+  Built-ins win, so the declaration is invisible dead weight. `core` no longer
+  declares `/doctor`, `plugins` no longer declares `/plugins`, and `skills` no
+  longer declares `/skills` for exactly this reason.
+- **A near-miss spelling is NOT shadowed.** Only an identical name is. A
+  `/plugins` declaration next to a `/plugin` builtin produced two entries that
+  read as unrelated features in every client; renaming does not fix that,
+  removing the duplicate does.
+- **A client should name only what it ships.** `niffler-tui` pins this in
+  `tui/builtin_owner_test.go`: a builtin may bind to a base component's tool
+  (`manifest.yaml`), to `core`, or to nothing (a pure UI command) — never to
+  an external plugin's tool, which a human could remove underneath it.
+
+Making interactive surfaces declarable is a proposal, not shipped:
+[research/UI-DECLARATION.md](research/UI-DECLARATION.md) specifies an
+`x-harness.ui` hint (`table`, `form`, `picker`) as pure data, so a plugin
+could declare a picker today's clients render as text instead of forcing a
+client-side builtin.
+
 Checkpoint: on every catalog change core persists the merged table
 *first* (store kind `slash`, id `slash`: `{updatedAt, commands: [{name,
 description, component, tool, params}]}`), then publishes `ev.catalog.updated`.
