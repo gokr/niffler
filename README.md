@@ -158,7 +158,9 @@ desktop UI is a plugin (`gokr/niffler-ui`), so its own build targets live there.
 | `make down` | stop stray harnesses, components and bus processes anywhere on the machine |
 | `make down-here` | the same, scoped to this checkout — bench worktrees and other clones survive |
 | `make recover` | stop everything, rebuild the shipped binaries, wipe spawned-component records, restart |
-| `make doctor` | check prerequisites and report what is missing |
+| `make doctor` | report prerequisites and optional capabilities |
+| `make doctor-build` | check build prerequisites without compiling anything |
+| `make doctor-runtime` | check shipped, installed-plugin and spawn executables (registry checks need this checkout's live harness) |
 | `make uninstall` | remove the installed PATH entries |
 | `make ram` | report the RAM of the running stacks (harness, components, bus, clients) |
 | `make install-jev` | install the Von runtime behind the optional `jev` advisor (~5.4 GB) |
