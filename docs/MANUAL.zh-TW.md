@@ -96,7 +96,7 @@
 | `systemprompt` | Nim | optional | 會話憲章：會話執行器每個會話從 `svc.systemprompt.call` 取得一次系統提示（見[系統提示（`systemprompt`）](#system-prompt-systemprompt)） |
 | `compaction` | Nim | optional | 預設可替換的 `compaction_propose` 實作：驗證執行器擁有的分頁快照，選擇允許的切割，並返回結構化檢查點候選；只有執行器驗證並提交投影 — 該工具本身是 `hidden` ＋ `x-harness.runner: true`（讀取效應，120 秒），因此沒有模型見過它，只有執行器或其他元件呼叫它；當元件不存在或被殺死時，摘要關閉，確定性層級（修剪、兩個 stub 層級、按比例裁剪）仍然執行 — 階梯會降級，但不會停止 |
 | `recall` | Nim | optional | 隨需的 `context_recall` 解析器，用於規範訊息、完整溢出文件和當前持久檢查點 — 加上 `mode: search`，對會話的整個規範歷史（包括被修剪/壓縮掉的消息）進行 grep |
-| `cli` | Nim | — | 用於腳本/CI 的隨需匯流排驅動程式（`catalog`/`wait`/`call`/`install`）以及無頭回合驅動程式（`run`—— 附加至某個 home 或 `--own` 一個，串流或 `--quiet`，可選 `--export` 轉錄）— 一個從不發佈 `reg.publish` 的純客戶端，因此它從不出現在 `catalog` 中，且 `cli wait cli` 永遠不可能成功 |
+| `cli` | Nim | — | 用於腳本/CI 的隨需匯流排驅動程式（`catalog`/`wait`/`call`/`install`/`doctor-runtime`）以及無頭回合驅動程式（`run`—— 附加至某個 home 或 `--own` 一個，串流或 `--quiet`，可選 `--export` 轉錄）— 一個從不發佈 `reg.publish` 的純客戶端，因此它從不出現在 `catalog` 中，且 `cli wait cli` 永遠不可能成功 |
 | `console` | Nim | — | 隨需匯流排檢視器（在 stdout 上渲染每個信封） |
 | `observe` | Nim | optional | 有界的即時匯流排環、監聽/追蹤探針、安全擷取匯出和 NATS 監控（見[觀察與日誌](#observation-and-logs)）— 全部十二個工具都是隨需的，且沒有一個宣告 `x-harness.effect`，因此 fabric 批次主機將甚至 `observe_events`/`observe_logs` 排程為寫入 |
 | `logfile` | Nim | optional | 輪替的 JSONL 接收器和有界的持久日誌搜尋（見[觀察與日誌](#observation-and-logs)）— 兩個工具都是隨需的，且兩者都不宣告 `x-harness.effect`，因此 fabric 批次主機將甚至 `logfile_search` 排程為寫入 |
@@ -547,6 +547,7 @@ tty 管理 shell 則是互動式介面：
 ./var/bin/cli wait <component> [secs]        # wait for registration
 ./var/bin/cli call <tool> '<json args>'      # dispatch, print the result
 ./var/bin/cli install <repo>[@<ref>]         # plugin_install + verify
+./var/bin/cli doctor-runtime                 # check registered plugin/spawn binaries
 ```
 
 `catalog` 會列印開頭的 `# harness: <root> @ <gitHash>` 行，指出是哪個複製的 core
@@ -560,7 +561,7 @@ catalog 為空時，它會以結束碼 1 退出。`cli install` 會複製、透�
 最多 60 秒讓 core 接受工具，然後等待 `--timeout=<secs>`（預設 30 秒）以取得
 回覆——這是 cli 自己的預算，絕不是工具的 `x-harness.timeoutMs`，因此慢速工具
 需要明確延長（`cli --timeout=600 call build …`）。基於名稱的驗證無法區分現有的
-已接受元件與同名的新啟動程序。
+已接受元件與同名的新啟動程序。`doctor-runtime` 檢查目前檢出執行中 harness 所登記的已安裝外掛與已保存 spawn 記錄的可執行檔：結束碼 0 表示每個登記的檔案都存在且可執行，1 會指出缺少的項目（外掛二進位檔會提示 `plugin_update`），2 表示無法讀取登記記錄或執行中的 harness 屬於其他檢出。它只讀取登記記錄——從不啟動、建置或修復任何東西。
 
 它是單純的匯流排用戶端：`cli call` 直接分派至 `svc.<component>.call`（只有
 catalog 讀取會經過 core），因此其呼叫會繞過核准閘門、工作區和會話注入、工具的

@@ -104,7 +104,7 @@ A one-file index of every shipped capability (not a reference) is
 | `goal` | Nim | optional | the durable objective record (issue #52): one record per conversation (`<convId>:current`, with an append-only `<convId>:rev<6-digit>` history) holding `{version, objective, constraints[], acceptance[], status (active/paused/done/abandoned), revision, updatedAt, updatedBy}` — the authoritative copy of what a conversation was ASKED to do, declared rather than inferred. The runner appends it to the conversation as history (never the frozen prefix), restates it verbatim after a compaction or trim, and passes its raw objective to the compactor so a checkpoint cites it word-for-word instead of paraphrasing it; an abandoned record renders an explicit CLEARED notice. On-demand `goal_set`/`goal_update` (model declarations), `goal_status` (read) and approval-gated `goal_clear` (abandon), plus a hidden runner-only `goal_context`; a supplied `baseRevision` is compare-and-set for every writer, and a model may not overwrite a record a human corrected. Absent component means no record and compaction falls back to its previous phrasing — no turn fails |
 | `memory` | Nim | optional | durable fact memory, scoped per repository (see [Long-term memory](#long-term-memory)). Seven on-demand tools: `memory_remember` (one live fact per SUBJECT — re-remembering updates it and keeps the prior text as a revision), `memory_search` (local token-prefix ranking over the scope's records), `memory_get` (one record plus its revision trail), `memory_list`, `memory_forget` (archives a higher revision, never destroys; approval-gated), `memory_recall` (the bounded block) and `memory_scopes` (which scopes resolve here and where they live). Scope is keyed on the repository's PRIMARY root via `sdk/checkout.nim`, so a linked worktree shares its primary's memory rather than starting blank. Facts are appended to conversations through their own `svc.session.<id>.memory` lane — append-only history, never the frozen prefix — at a conversation's first turn and again after a compaction or trim. Every tool degrades to an empty result without a store; absent component means no memory and nothing else changes |
 | `recall` | Nim | optional | on-demand `context_recall` resolver for canonical messages, full spill documents, and the current durable checkpoint — plus `mode: search`, a ranked search over the conversation's whole canonical history (trimmed/compacted-away messages included) through the store's search index, with a substring-grep fallback when the store cannot search; `scope: "all"` widens to every conversation but is refused for session calls (a cross-conversation disclosure — direct bus callers only, issue #51) |
-| `cli` | Nim | — | on-demand bus driver for scripts/CI (`catalog`/`wait`/`call`/`install`) and the headless turn driver (`run` — attach to a home or `--own` one, stream or `--quiet`, optional `--export` transcript) — a pure client that never publishes `reg.publish`, so it never appears in `catalog` and `cli wait cli` can never succeed |
+| `cli` | Nim | — | on-demand bus driver for scripts/CI (`catalog`/`wait`/`call`/`install`/`doctor-runtime`) and the headless turn driver (`run` — attach to a home or `--own` one, stream or `--quiet`, optional `--export` transcript) — a pure client that never publishes `reg.publish`, so it never appears in `catalog` and `cli wait cli` can never succeed |
 | `console` | Nim | — | on-demand bus viewer (renders every envelope on stdout) |
 | `observe` | Nim | optional | bounded live bus ring, listen/trace probes, safe capture export, and NATS monitoring (see [Observation and logs](#observation-and-logs)) — its twelve model-facing tools are on demand (plus the hidden `observe_config` owner tool) and none declares `x-harness.effect`, so the fabric batch host schedules even `observe_events`/`observe_logs` as writes |
 | `logfile` | Nim | optional | rotating JSONL sink and bounded persisted-log search (see [Observation and logs](#observation-and-logs)) — both model-facing tools are on demand (plus the hidden `logfile_config` owner tool) and neither declares `x-harness.effect`, so the fabric batch host schedules even `logfile_search` as a write |
@@ -1007,6 +1007,7 @@ it is the scripting face, the tty admin shell is the interactive one:
 ./var/bin/cli wait <component> [secs]        # wait for registration
 ./var/bin/cli call <tool> '<json args>'      # dispatch, print the result
 ./var/bin/cli install <repo>[@<ref>]         # plugin_install + verify
+./var/bin/cli doctor-runtime                 # check registered plugin/spawn binaries
 ```
 
 `catalog` prints a leading `# harness: <root> @ <gitHash>` line naming which
@@ -1028,7 +1029,12 @@ as `toolTimeouts`), falling back to 30 s when the tool declares none. An explici
 dispatched; the cli says so, naming the tool's budget, so verify the target's
 state before retrying. Name-based verification
 does not distinguish an existing accepted component from a newly started
-process with the same name.
+process with the same name. `doctor-runtime` checks the installed plugin and
+persisted spawn binaries recorded on this checkout's live harness: exit 0 means
+every recorded file exists and is executable, 1 names a missing one (a plugin
+binary points at `plugin_update`), and 2 means the registry could not be read or
+the running harness belongs to another checkout. It only reads the registry — it
+never starts, builds or repairs anything.
 
 It is a plain bus client: `cli call` dispatches straight to
 `svc.<component>.call` (only the catalog read goes through core), so its calls
