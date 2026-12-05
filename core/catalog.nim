@@ -138,7 +138,17 @@ proc newCatalog*(nc: NatsConnection): Catalog =
         "deep": {"type": "boolean", "description": "Thorough mode: components run live end-to-end probes (lsp boots every configured language server). Slower — minutes are normal"},
         "ask": {"type": "boolean", "description": "After producing the report, ask the conversation's LLM to interpret it. The report is appended as a user message; default false"}
       },
-      "x-harness": {"onDemand": true}
+      # The tool's own transport budget, and deliberately generous. The fan-out
+      # is SEQUENTIAL (core serves one call at a time) with a per-component
+      # timeout, so a quick pass can legitimately take 10s per component and a
+      # deep pass 120s (lsp boots every configured language server). Declaring
+      # it is what makes the number discoverable: catalog {op: components}
+      # publishes it as toolTimeouts, and a client that awaits this call
+      # directly — a slash command is exactly that — must wait for it instead
+      # of applying the control-plane norm. Without it, `/doctor` reported
+      # "core.doctor: context deadline exceeded" after 10s while core was still
+      # collecting self tests, which reads as a broken doctor.
+      "x-harness": {"onDemand": true, "timeoutMs": 240000}
     }))
   coreReg.slash.add(SlashCommand(name: "doctor", component: "core", tool: "doctor",
     description: "Health report: core probes (store, llm/provider, systemprompt, catalog) plus a self-test fan-out to every component that registers one",

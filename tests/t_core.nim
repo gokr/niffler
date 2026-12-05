@@ -166,6 +166,17 @@ proc main() =
   check("doctor's markdown report carries the coverage row",
         doc{"text"}.getStr("").contains("selftest (not implementing)"),
         $doc{"text"}.getStr("")[0 ..< min(400, doc{"text"}.getStr("").len)])
+  # The fan-out is SEQUENTIAL with a per-component timeout, so a quick pass is
+  # seconds and a deep pass minutes. A client awaiting this call directly (a
+  # slash command is exactly that) applies the control-plane norm — 10s — unless
+  # the tool declares its own budget, and `/doctor` then reported
+  # "core.doctor: context deadline exceeded" while core was still collecting
+  # self tests. Pin the declaration where the clients read it.
+  block doctorDeclaresItsBudget:
+    let listing = call(nc, "core", "catalog", %*{"op": "components"}, 10_000)
+    let declared = listing{"toolTimeouts"}{"doctor"}.getInt(0)
+    check("doctor publishes its own transport budget", declared >= 60_000,
+          "toolTimeouts.doctor = " & $declared)
 
   # core.status: authoritative live set from the supervisor
   let st = call(nc, "core", "status", newJObject(), 10_000)
