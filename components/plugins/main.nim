@@ -1032,44 +1032,32 @@ comp.tool(%*{"approval": "always", "timeoutMs": 300000, "onDemand": true,
 
 
 # --------------------------------------------------------------------------
-# slash commands (docs/WIRE.md — declarative UI surface)
+# tools only — no slash surface
 #
-# Names share ONE global namespace (core rejects duplicates), so every
-# command is prefixed with the registering component's name — the same
-# convention the MCP bridge uses (mcp-<server>-<prompt>). Generic words
-# like /install would collide with another package's command and the loser
-# would be silently unregistered.
-
-discard comp.slashCommand("plugins", "List installed component packages",
-  tool = "plugin_installed")
-
-discard comp.slashCommand("plugins-search",
-  "Search GitHub for installable component packages",
-  parseJson("""
-    [{"name": "query", "kind": "string", "default": "",
-      "description": "search words, e.g. weather"}]
-  """), tool = "plugin_search")
-
-discard comp.slashCommand("plugins-install",
-  "Install a package (built from source; asks approval)",
-  parseJson("""
-    [{"name": "repo", "kind": "string",
-      "description": "owner/name, a github.com URL, or file://path"},
-     {"name": "version", "kind": "string", "default": "",
-      "description": "tag or branch (empty: latest release, else default branch)"}]
-  """), tool = "plugin_install")
-
-let packageParam = parseJson("""
-  [{"name": "package", "kind": "string",
-    "description": "installed package name (see /plugins)"}]
-""")
-
-discard comp.slashCommand("plugins-update",
-  "Update an installed package in place (asks approval)",
-  packageParam, tool = "plugin_update")
-
-discard comp.slashCommand("plugins-remove",
-  "Uninstall a package and delete its clone (asks approval)",
-  packageParam, tool = "plugin_remove")
+# This component used to register five slash commands (`/plugins`,
+# `/plugins-search`, `/plugins-install`, `/plugins-update`,
+# `/plugins-remove`). They were what a UI had before an interactive surface
+# existed: each one was a bare command line handed to one tool, so every step
+# — search, pick, confirm, update, remove — was the human's to type.
+#
+# niffler-tui's built-in `/plugin` replaces all five with one picker over the
+# same tools (`/plugin` browses installed packages, `/plugin browse [words]`
+# opens the catalog, `/plugin install owner/repo [ref]` installs, and the
+# per-package rows drive update/repair and removal through the conversation's
+# ordinary approval gate). Keeping the declarative surface as well did not
+# shadow the duplicate — slash names are one global namespace and only an
+# IDENTICAL name is shadowed (`/help` vs `/help`) — so `/plugins` and
+# `/plugin` both appeared in a client's command list, which is what made them
+# look like two different things.
+#
+# Nothing is lost: the five tools stay registered (plugin_installed,
+# plugin_search, plugin_install, plugin_update, plugin_remove) and are what
+# the picker calls, `cli install` drives them directly, and a UI without a
+# picker still reaches them through `invoke`. This is the one-sided removal
+# docs/MANUAL.md describes for a surface a client has taken over — and the
+# reason it belongs here rather than in the client: a built-in shadows only its
+# exact name, so a surface removed in the component disappears for EVERY
+# client at once, while one removed in a client leaves the duplicates visible
+# everywhere else.
 
 comp.run()

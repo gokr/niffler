@@ -184,6 +184,22 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   idle to ~6 s under load, so a 5 s bound failed a core that had stopped
   correctly. The bound is now 15 s and still fails if the bus never stops.
 
+### Removed
+
+- **The plugins component's five slash commands** (`/plugins`,
+  `/plugins-search`, `/plugins-install`, `/plugins-update`,
+  `/plugins-remove`). They pre-dated an interactive surface: each handed a
+  command line to one tool, so search, pick, confirm, update and remove were
+  the human's to type. niffler-tui's built-in `/plugin` picker does all of it
+  over the same tools, and keeping both did not shadow the duplicate — a UI
+  command shadows a registered one only on an IDENTICAL name (docs/WIRE.md),
+  so `/plugins` and `/plugin` were listed side by side. The five TOOLS stay
+  registered (`plugin_installed`, `plugin_search`, `plugin_install`,
+  `plugin_update`, `plugin_remove`): the picker calls them, `cli install`
+  drives them directly, and `invoke` reaches them from any other UI. Reverting
+  is one block in `components/plugins/main.nim`; `t_plugins` now pins both
+  halves — the commands gone, the tools present.
+
 ## [0.6.0] — 2026-11-24
 
 A conversation became harder to waste and harder to wedge. A denied approval
