@@ -606,9 +606,14 @@ proc main() =
   if slashDoc{"slash"} != nil and slashDoc{"slash"}.kind == JArray:
     for c in slashDoc{"slash"}:
       byName[c{"name"}.getStr("")] = c
-  check("slash /skills declared and targets skill_list",
-        byName.hasKey("skills") and
-        byName["skills"]{"tool"}.getStr("") == "skill_list", $slashDoc)
+  # /skills is deliberately NOT declared: niffler-tui hosts it as a built-in
+  # (browse, see what is loaded, load one), and a declaration of the SAME name
+  # would be shadowed silently (docs/WIRE.md: built-ins win) — dead weight no
+  # user can see. /skills-install and /skills-remove stay because they ADD a
+  # command line with a required argument and Tab completion that no built-in
+  # provides. The tools are all still registered.
+  check("slash /skills is not declared (the built-in hosts it)",
+        not byName.hasKey("skills"), $slashDoc)
   check("slash /skills-install declared and targets skill_install",
         byName.hasKey("skills-install") and
         byName["skills-install"]{"tool"}.getStr("") == "skill_install",
@@ -616,15 +621,8 @@ proc main() =
   check("slash /skills-remove declared and targets skill_remove",
         byName.hasKey("skills-remove") and
         byName["skills-remove"]{"tool"}.getStr("") == "skill_remove", $slashDoc)
-  # The declared command-line surface a UI renders: /skills takes skill_list's
-  # filters, /skills-install the install switches — global as a bool, so a UI
-  # draws a toggle rather than a text field.
-  var skillParams = newSeq[string]()
-  if byName.hasKey("skills") and byName["skills"]{"params"} != nil:
-    for p in byName["skills"]{"params"}:
-      skillParams.add(p{"name"}.getStr("") & ":" & p{"kind"}.getStr(""))
-  check("/skills carries query and source params",
-        skillParams == @["query:string", "source:enum"], skillParams.join(","))
+  # The declared command-line surface a UI renders: /skills-install the install
+  # switches — global as a bool, so a UI draws a toggle rather than a field.
   var installParams = newSeq[string]()
   if byName.hasKey("skills-install") and byName["skills-install"]{"params"} != nil:
     for p in byName["skills-install"]{"params"}:
@@ -639,25 +637,25 @@ proc main() =
   if slashDoc{"tools"} != nil and slashDoc{"tools"}.kind == JArray:
     for t in slashDoc{"tools"}:
       toolNames.add(t{"name"}.getStr(""))
-  for cmdName in ["skills", "skills-install", "skills-remove"]:
+  for cmdName in ["skills-install", "skills-remove"]:
     check("slash /" & cmdName & " targets a registered tool",
           byName.hasKey(cmdName) and
           byName[cmdName]{"tool"}.getStr("") in toolNames, toolNames.join(","))
+  check("skill_list is still registered (the built-in /skills calls it)",
+        "skill_list" in toolNames, toolNames.join(","))
 
   # The declared command must be invocable the way a UI drives it: build the
-  # target's arguments from the command line and call it. /skills runs the
-  # real discovery path, so a declaration that drifted from its tool's
-  # signature fails here rather than in a UI.
-  let target =
-    if byName.hasKey("skills"): byName["skills"]{"tool"}.getStr("skill_list")
-    else: "skill_list"
+  # target's arguments from the command line and call it. skill_list runs the
+  # real discovery path, so a declaration or a built-in that drifted from its
+  # tool's signature fails here rather than in a UI.
+  let target = "skill_list"
   let invoked = call(nc, "skills", target,
                      %*{"query": "projskill", "source": ""})
   var invokedNames = newSeq[string]()
   if invoked{"skills"} != nil and invoked{"skills"}.kind == JArray:
     for item in invoked{"skills"}:
       invokedNames.add(item{"name"}.getStr(""))
-  check("/skills' target tool answers with the declared filters",
+  check("skill_list answers with the filters a UI would pass",
         invoked{"ok"}.getBool(false) and "projskill" in invokedNames,
         $invoked)
 

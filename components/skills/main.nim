@@ -753,22 +753,23 @@ comp.tool(%*{"approval": "always", "timeoutMs": 300000, "onDemand": true}):
 # --------------------------------------------------------------------------
 # slash commands (docs/WIRE.md — declarative UI surface)
 #
-# Namespaced by the registering component, the plugins component's
-# convention: the command namespace is global and duplicate names are
-# rejected, so a generic /skills would collide with another installed
-# package's command and the later registration would be silently dropped.
-# The plugins component's /plugins + /plugins-install + /plugins-remove
-# trio is the model — same verbs, same slot.
-
-discard comp.slashCommand("skills",
-  "List skills on this harness (load one with the model's skill_load)",
-  parseJson("""
-    [{"name": "query", "kind": "string", "default": "",
-      "description": "substring filter over name, description and tags"},
-     {"name": "source", "kind": "enum",
-      "values": ["", "project", "home", "bundled"],
-      "description": "restrict to one discovery root (empty: all)"}]
-  """), tool = "skill_list")
+# TWO commands, not three. Names are namespaced by the registering component
+# because the command namespace is global and duplicate names are rejected — a
+# generic `/skill` would collide with another installed package's command and
+# the later registration would be silently dropped.
+#
+# `skills-install` and `skills-remove` are declared because they ADD something
+# a client cannot get otherwise: a command line with a required argument and
+# Tab completion from the skill list, in whatever UI happens to be attached.
+#
+# There is deliberately no `/skills` declaration. niffler-tui hosts a built-in
+# /skills (browse, see what is loaded, load one), and a declaration of the SAME
+# name would be shadowed silently (docs/WIRE.md: built-ins win) — invisible dead
+# weight. The near-miss spelling is exactly what used to produce duplicates
+# here: `/skills` sat beside a built-in `/skills` and read as a different
+# feature, because only an IDENTICAL name is shadowed. A UI with no built-in
+# still reaches the list through `invoke` and the `skill_list` tool, which is
+# all the declaration wrapped.
 
 discard comp.slashCommand("skills-install",
   "Install a skill from a git repo (copies SKILL.md trees; asks approval)",

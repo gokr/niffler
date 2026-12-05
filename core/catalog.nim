@@ -150,12 +150,15 @@ proc newCatalog*(nc: NatsConnection): Catalog =
       # collecting self tests, which reads as a broken doctor.
       "x-harness": {"onDemand": true, "timeoutMs": 240000}
     }))
-  coreReg.slash.add(SlashCommand(name: "doctor", component: "core", tool: "doctor",
-    description: "Health report: core probes (store, llm/provider, systemprompt, catalog) plus a self-test fan-out to every component that registers one",
-    params: @[SlashParam(name: "deep", kind: "bool",
-                         description: "Live probes — boots every configured language server"),
-             SlashParam(name: "ask", kind: "bool",
-                         description: "Ask the LLM to interpret the report")]))
+  # NO slash declaration for `doctor`, deliberately. niffler-tui hosts it as a
+  # built-in (/doctor), and a declaration with the same name would be shadowed
+  # silently (docs/WIRE.md: built-ins win) — dead weight nobody can see. The
+  # component-side surface earns its place only when it adds something a
+  # built-in does not: parsing the command line, completing an argument from a
+  # tool, and working in a UI that has no builtin. `/doctor` does none of that
+  # (two booleans, one render), so the builtin is the whole surface. Its
+  # `x-harness.timeoutMs` and its description are what a client needs — both
+  # live on the tool above.
   coreReg.tools.add(ToolReg(name: "prompt_preview", component: "core",
     schema: %*{
       "type": "object",
