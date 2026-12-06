@@ -1182,6 +1182,10 @@ Record (store kind `agentnotice`, id `<parentSession>:<zero-padded seq>`):
                 produced no reply>",
   "replyBytes": 12345,
   "fullReplyIn": "agent_status",
+  "check": "<adjudicated completion-claim block; absent when the reply made
+             no checkable claim>",
+  "checkCounts": { "contradicted": 1, "checked": 2 },
+  "falseCompletions": 1,
   "createdAt": 1765400000.0,
   "deliveredAt": 1765400001.0, "deliveredVia": "wake|pull" }
 ```
@@ -1192,6 +1196,18 @@ the full reply is already durable in the `agentjob` record (`agent_status`
 returns it). A model told only "your subagent finished" does not know to make
 a second call; the pointer is what makes the summary a delegation rather
 than a loss. Same convention as the tool-spill paths (`bash`, `mcp`, `fetch`).
+
+Before delivery the `agent` component adjudicates the child's completion
+claims against the receipts the host kept (see
+[Completion claims](#completion-claims-toolreceipt-false_completions)). When
+the reply made a checkable claim the notice also carries `check` (the
+rendered `corroborated` / `contradicted` / `unverified` verdict and any
+downgrade), `checkCounts` (`contradicted` and `checked`), and — only when a
+receipt refuted a claim — `falseCompletions`. The verdict precedes the prose:
+a parent that reads only the summary already knows what did not check out.
+`agent_status` re-derives the same fields, so a drained or never-seen notice
+still yields the verdict; a prose-only or advisory child carries none of
+them.
 
 Delivery is two-lane by **parent state**, and the durable record is written
 before either is attempted:

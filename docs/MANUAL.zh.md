@@ -96,7 +96,7 @@
 | `systemprompt` | Nim | 可选 | 会话宪法：会话运行器每个会话从 `svc.systemprompt.call` 获取一次系统提示（见[系统提示（`systemprompt`）](#system-prompt-systemprompt)） |
 | `compaction` | Nim | 可选 | 默认可替换的 `compaction_propose` 实现：验证运行器拥有的分页快照，选择允许的切割，并返回结构化检查点候选；只有运行器验证并提交投影 —— 该工具本身是 `hidden` + `x-harness.runner: true`（read-effect，120 秒），因此没有模型能看到它，只有运行器或其他组件调用它；组件缺失或被杀死时，摘要关闭，确定性梯级（修剪、两个 stub 层级、按比例裁剪）仍然运行——阶梯会降级，但不会停止 |
 | `recall` | Nim | 可选 | 按需的 `context_recall` 解析器，用于规范消息、完整溢出文档和当前持久检查点 —— 加上 `mode: search`，对会话的整个规范历史（包括被修剪/压缩掉的消息）进行 grep |
-| `cli` | Nim | — | 用于脚本/CI 的按需总线驱动（`catalog`/`wait`/`call`/`install`）以及无头回合驱动（`run`—— 附加到某个 home 或 `--own` 一个，串流或 `--quiet`，可选 `--export` 转录）—— 一个从不发布 `reg.publish` 的纯客户端，因此它从不出现在 `catalog` 中，`cli wait cli` 也永远不会成功 |
+| `cli` | Nim | — | 用于脚本/CI 的按需总线驱动（`catalog`/`wait`/`call`/`install`/`doctor-runtime`）以及无头回合驱动（`run`—— 附加到某个 home 或 `--own` 一个，串流或 `--quiet`，可选 `--export` 转录）—— 一个从不发布 `reg.publish` 的纯客户端，因此它从不出现在 `catalog` 中，`cli wait cli` 也永远不会成功 |
 | `console` | Nim | — | 按需总线查看器（在 stdout 上渲染每个信封） |
 | `observe` | Nim | 可选 | 有界实时总线环、监听/跟踪探针、安全捕获导出和 NATS 监控（见[观察与日志](#observation-and-logs)）—— 所有十二个工具都是按需的，且没有一个声明 `x-harness.effect`，因此 fabric 批处理主机即使对 `observe_events`/`observe_logs` 也按写入调度 |
 | `logfile` | Nim | 可选 | 轮转 JSONL 接收器和有界持久日志搜索（见[观察与日志](#observation-and-logs)）—— 两个工具都是按需的，且都没有声明 `x-harness.effect`，因此 fabric 批处理主机即使对 `logfile_search` 也按写入调度 |
@@ -555,6 +555,7 @@ lost` 行并每 2 秒重试，每次重新读取 `var/nats-url`——一个
 ./var/bin/cli wait <component> [secs]        # wait for registration
 ./var/bin/cli call <tool> '<json args>'      # dispatch, print the result
 ./var/bin/cli install <repo>[@<ref>]         # plugin_install + verify
+./var/bin/cli doctor-runtime                 # check registered plugin/spawn binaries
 ```
 
 `catalog` 打印一行开头的 `# harness: <root> @ <gitHash>`，指明
@@ -573,7 +574,7 @@ lost` 行并每 2 秒重试，每次重新读取 `var/nats-url`——一个
 慢工具需要显式延长（`cli --timeout=600 call build …`）。
 基于名称的验证
 无法区分已存在的已接受组件与同名的
-新启动进程。
+新启动进程。`doctor-runtime` 检查当前检出正在运行的 harness 上登记的已安装插件与已保存 spawn 记录的可执行文件：退出 0 表示每个登记的文件都存在且可执行，1 会指出缺失项（插件二进制会提示 `plugin_update`），2 表示无法读取登记记录或正在运行的 harness 属于其他检出。它只读取登记记录——从不启动、构建或修复任何东西。
 
 它是一个普通的 bus 客户端：`cli call` 直接分发到
 `svc.<component>.call`（只有目录读取经过 core），因此它的调用

@@ -210,8 +210,10 @@
         <article>
           <h3 data-i18n="f.sub.h">Sub-agents</h3>
           <p data-i18n-html="f.sub.p">Delegate and walk away. It <em>wakes your
-            conversation</em> when it settles — and you can steer, continue or
-            fork it later.</p>
+            conversation</em> when it settles — and its completion claims are
+            checked against the host's own receipts (<em>corroborated</em>,
+            <em>contradicted</em> or <em>unverified</em>), with false completions
+            counted. Steer, continue or fork it later.</p>
         </article>
         <article>
           <h3 data-i18n="f.fleet.h">Fleet — remote workers</h3>
@@ -578,7 +580,11 @@ niffler-tui            <span class="dim"># boots the harness on demand</span></c
         agent CLI toolkit for bash (<code>make install-tools</code>) and jev
         (<code>make install-jev</code>) — each defaulting to no. On a fresh
         clone, bootstrap asks you to trust the checkout before its components
-        run for the install. Building by hand, <code>make doctor</code> reports what is missing. The bus is
+        run for the install. Building by hand, <code>make doctor</code> reports
+        prerequisites and optional capabilities, <code>make doctor-build</code>
+        checks the build prerequisites without compiling, and
+        <code>make doctor-runtime</code> checks shipped and registered
+        executables against the live harness. The bus is
         bundled and built from this repo — core spawns its own nats-server,
         never an external install.
         The desktop UI is an experimental spin-off — install it like any

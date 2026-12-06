@@ -85,7 +85,9 @@ niffler-tui                   # terminal chat; boots this clone's harness
 | `make down` | 停止机器上散落的 harness、组件和总线进程 |
 | `make down-here` | 同上，但只限本 checkout（bench worktree 和其他 clone 不受影响） |
 | `make recover` | 全部停止、重新构建、清理已 spawn 的组件记录、重新启动 |
-| `make doctor` | 检查依赖并报告缺失项 |
+| `make doctor` | 报告先决条件和可选功能 |
+| `make doctor-build` | 无需编译，检查构建依赖 |
+| `make doctor-runtime` | 检查随附、已安装插件和已 spawn 的可执行文件（登记检查需要当前检出的运行中 harness） |
 | `make uninstall` | 移除已安装的 PATH 入口 |
 | `make ram` | 报告正在运行的 stack（harness、组件、总线、客户端）的内存占用 |
 | `make install-jev` | 安装 `jev` 顾问背后的 Von 运行时（可选，约 5.4 GB） |

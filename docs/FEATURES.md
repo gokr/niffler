@@ -349,8 +349,9 @@ See [MANUAL.md](MANUAL.md) "Shipped components" (the per-component reference).
 - `agent` — subagent sessions: synchronous run, background spawn, status, wait,
   stop, steer, ask, notices, roster; durable jobs, lineage authorization,
   frozen controls, append-only continuation, settlement notices with wake and
-  pull lanes, memory-bearing forks, alignment on an activation ledger,
-  retirement, delegation-depth cap.
+  pull lanes, adjudication of completion claims against durable host receipts,
+  memory-bearing forks, alignment on an activation ledger, retirement,
+  delegation-depth cap.
 - `fabric` — programmable tool calling: compiled Nim guests, typed wrappers
   from pinned schemas, allowlisted `callTool`, budgets, effect-aware batching,
   program cache, artifact spill, cancellation, approval manifests by digest,
@@ -589,9 +590,9 @@ See [MANUAL.md](MANUAL.md) "State and configuration", "Environment variables".
   migration fallback.
 - The full store kind inventory used by core and components (conversations,
   messages, components, plugins, providers, toolset snapshots, slash table,
-  subagent jobs/notices/lineage, programs, profiles, approvals, compaction
-  receipts/inputs/projections, spills, attachments, MCP records, advisory
-  shadow records).
+  subagent jobs/notices/lineage, tool dispatch intents and receipts, programs,
+  profiles, approvals, compaction receipts/inputs/projections, spills,
+  attachments, MCP records, advisory shadow records).
 - Single-writer discipline for the file-backed store and its lock; no
   cross-engine data movement.
 - Disposable-vs-durable separation: `var/` mixes durable data and build output;
