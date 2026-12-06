@@ -1010,6 +1010,15 @@ it is the scripting face, the tty admin shell is the interactive one:
 ./var/bin/cli doctor-runtime                 # check registered plugin/spawn binaries
 ```
 
+An installed plugin lives in `var/plugins/<pkg>@<ref>` as a real git
+clone, and that clone — not a development checkout elsewhere — is the
+source its `var/bin/` binary was built from. Read it when you need the
+code behind a plugin's behaviour; compare `git log -1` in the clone
+against a dev checkout before trusting either, since they drift apart
+between `plugin_update` runs. `"interactive": true` packages
+(niffler-tui) are built but not spawned, so a source change only takes
+effect after a reinstall and a human restart.
+
 `catalog` prints a leading `# harness: <root> @ <gitHash>` line naming which
 clone's core answered, then one `component: tool, tool` line per component
 (unordered); it exits 1 when core does not answer or the catalog is empty.

@@ -135,6 +135,28 @@ The `x-harness.*` schema extensions core honors:
   `plugin_update` / `plugin_remove`. Records live under store kind `plugin`;
   `"interactive": true` packages are built but not spawned (start them
   manually, e.g. niffler-tui). Clones honor `NIF_GIT_MIRROR`.
+
+- **Reading a plugin's source.** `var/plugins/<pkg>@<ref>` *is* the installed
+  clone and is the authoritative source for the code actually running: read
+  it before changing or reasoning about that plugin's behaviour. Do not look
+  for the plugin under `components/` (only base components live there), and
+  do not assume a development clone elsewhere is what runs. A dev clone
+  (`~/git/<pkg>`) can be many commits ahead or behind; compare before
+  trusting either:
+
+  ```bash
+  cd var/plugins/niffler-tui@main && git log --oneline -1      # installed HEAD
+  diff -q tui/alias.go ~/git/niffler-tui/tui/alias.go         # did this file drift?
+  cd ~/git/niffler-tui && git log --oneline origin/main..HEAD # what the dev clone adds
+  ```
+
+  `var/bin/` is built from the installed clone, so rebuilding a dev clone
+  changes nothing until `plugin_update` reinstalls it — a mismatch between
+  expected and observed behaviour is usually that gap, not a bug.
+  `"interactive": true` plugins (niffler-tui) run in a human's terminal and
+  are not reachable from an agent session: a source change needs the human
+  to reinstall and restart, so verify what the installed clone does rather
+  than assuming a live effect.
 - Skills: discovery order conversation workspace `.agents/skills` → user
   `~/.agents/skills` → bundled (first match per name wins). Foreign-agent
   directories are not scanned implicitly. Bundled (`skills/` in the repo) are
