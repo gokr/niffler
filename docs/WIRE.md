@@ -2035,14 +2035,19 @@ dispatch by bare name), but `selftest` is deliberately exempt — it exists
 on every implementing component by design, is hidden, and is addressed
 per subject (`svc.<component>.call`) by `/doctor`, never by bare name.
 
-**`/doctor`** (core tool `doctor`, also a declarative slash command) is the
-user entry point: core's own read-only probes (bus, store, llm/provider,
+**`/doctor`** (core tool `doctor`; the UIs expose it as a `/doctor` built-in,
+and core deliberately declares no slash command for it) is the user entry
+point: core's own read-only probes (bus, store, llm/provider,
 systemprompt, catalog size, conversations) plus a **self-test fan-out** —
 a `selftest` request to every registered component that implements one
 (skipping core itself and UI clients), results collected under
 `selftest: [{component, ok, summary, checks}]`. The fan-out is sequential
 (core serves one call at a time) with a per-component timeout (10s quick /
 120s deep); a timeout or transport error is a failed check, never a crash.
+The `doctor` tool declares `x-harness.timeoutMs` 240s (published as
+`toolTimeouts.doctor`), so a client awaiting the call directly — a slash
+command, say — waits for a deep pass instead of applying the control-plane
+norm.
 
 ## Store contract (`svc.store.call`)
 
