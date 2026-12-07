@@ -4196,7 +4196,10 @@ hover answers, broken file → errors), the repomap check maps a throwaway
 workspace and asserts both append gates fire, the store runs a full
 put/get/rev/list/del roundtrip on its engine. Quick mode stays cheap
 (binary resolution only); useful as a CI liveness gate or a first
-diagnostics step. The UIs expose it as `/doctor`. The report also carries a
+diagnostics step. The UIs expose it as `/doctor`. The `doctor` tool declares
+its own 240 s transport budget (`x-harness.timeoutMs`, published as
+`toolTimeouts.doctor`) so a client awaiting it directly waits for a deep pass
+instead of applying the control-plane norm. The report also carries a
 rendered Markdown table in `text` (what `/doctor` displays), and `ask: true`
 adds a `userMessage` (the docs/WIRE.md convention) so the client submits an
 interpretation request as a user turn.
