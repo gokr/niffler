@@ -125,6 +125,15 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The manual and the bundled `niffler-harness` skill now point at the
+  installed plugin clone, not a development checkout.** `var/plugins/<pkg>@<ref>`
+  is a real git clone and the source its `var/bin/` binary was built from, so it
+  is what to read when reasoning about a plugin's behaviour; `docs/MANUAL.md`
+  and the skill now say so and give the two checks that settle drift against a
+  dev clone (`git log -1` in the installed clone, `git log --oneline
+  origin/main..HEAD` in the dev clone). The skill also records that
+  `"interactive": true` packages are built but never spawned, so a source change
+  takes effect only after a reinstall and a human restart.
 - **The website's architecture diagram and stock inventory now match the
   shipped component set.** The diagram and front-page inventory still depicted
   the pre-`goal` set and omitted `memory`; both are now drawn and listed, and
