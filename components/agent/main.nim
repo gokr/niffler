@@ -128,10 +128,17 @@ proc nextNoticeSeq(parent: string): int =
     discard
   inc result
 
-proc deliverNotice(notice: var JsonNode, immediate: bool) =
+proc deliverNotice(notice: var JsonNode, noticeId: string, immediate: bool) =
   ## Publish (steer lane) or leave pending (pull lane). Either way the record
   ## is already written; a failed publish degrades to the pull lane, which is
   ## why the publish is best-effort and never raises.
+  ##
+  ## The attempt is recorded on the record (`deliveredAt`/`deliveredVia`) but
+  ## it is NOT the delivery truth: a publish proves only that the runner's
+  ## queue may have taken the notice, which is why the payload also names the
+  ## durable `noticeId`. The runner acknowledges that id after the transcript
+  ## append commits, and only the ack retires the notice (docs/WIRE.md
+  ## "Settlement notices").
   if not immediate: return
   let parent = notice{"parent"}.getStr("")
   if parent.len == 0: return
@@ -142,6 +149,7 @@ proc deliverNotice(notice: var JsonNode, immediate: bool) =
     var payload = newJObject()
     payload["kind"] = %"subagent-settled"
     payload["parent"] = %parent
+    if noticeId.len > 0: payload["noticeId"] = %noticeId
     for f in ["jobId", "child", "status", "summary", "error", "replyBytes",
               "fullReplyIn"]:
       if notice{f} != nil:
@@ -312,7 +320,7 @@ proc emitNotice(c: Component, jobId, parent, child, status,
     let id = parent & ":" & align($seqNo, 6, '0')
     discard c.storePut("agentnotice", id, notice, timeoutMs = 10_000)
     let midTurn = parentMidTurn(parent)
-    deliverNotice(notice, midTurn)
+    deliverNotice(notice, id, midTurn)
     if notice{"deliveredAt"} != nil:
       discard c.storePut("agentnotice", id, notice, timeoutMs = 10_000)
     elif wakeEnabled() and not wakeBudgetExhausted(c, parent):
@@ -1888,10 +1896,12 @@ discard comp.tool("agent_ask", askSchema,
 
 let noticesSchema = toolSchema(%*{
   "session": {"type": "string",
-               "description": "Conversation to drain (defaults to the calling one)"},
+               "description": "Conversation to read notices for (defaults to the calling one)"},
   "peek": {"type": "boolean",
-            "description": "Report pending notices without marking them delivered"}
-}, description = "Drain the pending settlement notices for a conversation: one entry per background child that finished, was stopped, or failed. Each entry carries jobId, the child session id, a bounded summary of the child's final reply, how many bytes the full reply has, and where to get the rest (agent_status {jobId}). Notices are delivered automatically while your turn is running; this drains the ones that arrived while you were idle. Draining marks them delivered — pass peek to look without consuming.")
+            "description": "Accepted for compatibility: reading never consumes. Retire notices with ack instead"},
+  "ack": {"type": "string",
+           "description": "Retire ONE notice by its noticeId, after the transcript append that folded it committed"}
+}, description = "Read the pending settlement notices for a conversation — one entry per background child that finished, was stopped, or failed. Each entry carries a noticeId, jobId, the child session id, a bounded summary of the child's final reply, how many bytes the full reply has, and where to get the rest (agent_status {jobId}). Notices are delivered automatically while your turn is running; the pull drain reads the ones that arrived while you were idle. Reading never consumes: a notice stays pending until the caller acknowledges it with ack after committing it to the conversation (the runner does this itself).")
 noticesSchema["x-harness"] = %*{"onDemand": true, "sessionId": true,
                               "writes": {"none": true}}
 discard comp.tool("agent_notices", noticesSchema,
@@ -1901,26 +1911,35 @@ discard comp.tool("agent_notices", noticesSchema,
       target = toolArgs{"__session"}{"session"}.getStr("")
     if target.len == 0:
       return errResult("agent_notices needs a session (no live session context)")
-    let peek = toolArgs{"peek"}.getBool(false)
+    let ack = toolArgs{"ack"}.getStr("")
     var pending = newJArray()
     try:
       for item in c.storeList("agentnotice", target & ":", 1000, 10_000):
         let value = item.value
-        if value{"deliveredAt"} != nil: continue
-        pending.add(value)
-        if peek: continue
-        var delivered = value
-        delivered["deliveredAt"] = %epochTime()
-        delivered["deliveredVia"] = %"pull"
-        try:
+        if ack.len > 0 and item.id == ack:
+          # Retire it: the caller has committed the notice to the transcript.
+          # `deliveredVia` records which lane actually delivered it; a notice
+          # acknowledged without a publish attempt is the pull lane.
+          var delivered = value
+          delivered["deliveredAt"] = %epochTime()
+          if delivered{"deliveredVia"} == nil:
+            delivered["deliveredVia"] = %"pull"
+          delivered["ackedAt"] = %epochTime()
           discard c.storePut("agentnotice", item.id, delivered,
                              timeoutMs = 10_000)
-        except CatchableError:
-          # cannot mark it: report it anyway rather than hiding it, and let
-          # the next drain try again (at-least-once, never silently lost)
-          discard
+          continue
+        if value{"ackedAt"} != nil: continue
+        # NOT `deliveredAt`: that field records a publish ATTEMPT (the steer
+        # lane), and a publish the runner never folded must not hide the
+        # record. Only an ack, sent after the append committed, retires it.
+        # The id is part of the answer: it is the handle ack takes, and the
+        # same id the steer payload carried, so one notice cannot be folded
+        # twice by the two lanes.
+        var entry = value
+        entry["noticeId"] = %item.id
+        pending.add(entry)
       return okResult(%*{"session": target, "notices": pending,
-                         "count": pending.len, "peek": peek})
+                         "count": pending.len, "ack": ack, "peek": true})
     except CatchableError as e:
       return errResult("cannot read notices (store unreachable): " & e.msg))
 

@@ -506,11 +506,25 @@ comp.tool(%*{"hidden": true}):
       # the turn open for one more round — which is this line's stage 1.
       if sessionId == "ntc-hold":
         if stage == 0:
+          # The record exists BEFORE the steer publish (the producer's own
+          # order), so the drain can retire it by id after it folds the
+          # notice — and it is written here, at stage 0, so the turn's opening
+          # pull drain has already run and cannot fold it early.
+          let holdId = "ntc-hold:000001"
+          try:
+            discard comp.storePut("agentnotice", holdId,
+              %*{"v": 1, "parent": "ntc-hold", "jobId": "hold-job",
+                 "child": "hold-child", "status": "done", "replyBytes": 11,
+                 "fullReplyIn": "agent_status", "createdAt": epochTime(),
+                 "summary": "hold notice"}, timeoutMs = 10_000)
+          except CatchableError:
+            discard
           comp.emit("svc.session.ntc-hold.steer",
                     %*{"notice": {"kind": "subagent-settled",
                                    "jobId": "hold-job",
                                    "child": "hold-child",
                                    "status": "done",
+                                   "noticeId": holdId,
                                    "summary": "hold notice"}})
           sleep(300)          # let the steer publish land before we return
           return %*{"content": "hold-first"}

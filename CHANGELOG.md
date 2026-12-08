@@ -6,6 +6,22 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A settlement notice can no longer be lost by a publish the runner never
+  folded.** The `agent` component marked a notice delivered when it published
+  to the parent's steer channel, and the pull drain marked it delivered when it
+  *read* it — both before the transcript append. A runner that died, or a turn
+  cut off between publish and append, left the notice retired and absent from
+  history. Both lanes now only read the durable record and carry its
+  `noticeId`; the runner folds each settlement at most once (deduplicated
+  against the projection and canonical history) and sends
+  `agent_notices {ack}` only after the append committed, so `ackedAt` is the
+  delivery truth. `agent_notices` is a pure read (`peek` is a compatibility
+  no-op). Contracts: `tests/t_agentnotice.nim` (section 4b pins the exact
+  published-but-unfolded state) and `tests/t_agentwake.nim` (the mid-turn lane
+  acks only after its append).
+
 ### Added
 
 - `make doctor-build` checks build prerequisites without compiling anything.

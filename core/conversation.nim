@@ -2327,6 +2327,18 @@ proc drainAdvisories(ct: CoreTools, p: var Persister,
     result += 1
   ct.adviseStream.queue.setLen(0)
 
+proc ackAgentNotice(ct: CoreTools, sessionId, noticeId: string) =
+  ## Retire ONE agent notice after its append committed. Best-effort: a failed
+  ## ack leaves the record pending, and the next drain's canonical-history
+  ## dedup (seenAgentNoticeIds) keeps it from folding twice — the notice is
+  ## never lost, and never delivered twice.
+  if noticeId.len == 0: return
+  if ct.cat.toolSchema("agent_notices") == nil: return
+  try:
+    discard ct.dispatchToolCall("agent_notices",
+      %*{"session": sessionId, "ack": noticeId}, 5_000)
+  except CatchableError: discard
+
 proc drainNotices*(ct: CoreTools, p: var Persister,
                   messages: var seq[JsonNode],
                   onEvent: proc(kind: string, data: JsonNode) {.closure.},
@@ -2353,8 +2365,13 @@ proc drainNotices*(ct: CoreTools, p: var Persister,
   ## turn was running (the parent was mid-turn when the child settled) are
   ## consumed from the queue first; anything still pending in the store is
   ## then pulled (the child settled while this conversation was idle).
-  ## Taking the queue first is what keeps a wake-delivered notice from being
-  ## delivered twice.
+  ##
+  ## Neither lane CONSUMES a notice: both only read it. The agent notice is
+  ## retired by an explicit ack, sent after the append below committed — the
+  ## same discipline the process outbox already uses. A publish proves only
+  ## that the runner queued it, so a turn cut off between the publish and the
+  ## append must find the notice still pending (docs/WIRE.md "Settlement
+  ## notices").
   let sessionId = p.convId
   # Fold the two lanes in order: what the steer channel pushed while this
   # turn was live (Lane 1), then whatever is still pending in the store
@@ -2367,7 +2384,7 @@ proc drainNotices*(ct: CoreTools, p: var Persister,
   var pending: JsonNode
   try:
     pending = ct.dispatchToolCall("agent_notices",
-      %*{"session": sessionId, "peek": false}, 5_000)
+      %*{"session": sessionId}, 5_000)
   except CatchableError:
     pending = nil
   let pulled = if pending != nil: pending{"notices"} else: nil
@@ -2426,6 +2443,38 @@ proc drainNotices*(ct: CoreTools, p: var Persister,
   for m in messages:
     if m{"notice"}{"kind"}.getStr("") == "process-exited":
       seenProcesses.incl(m{"notice"}{"processId"}.getStr(""))
+  # Subagent settlement notices: the projection is enough for the fold in this
+  # turn, but compaction may have removed a notice after its append committed
+  # and before its ack landed — then the record is still pending and would
+  # fold a second time. Read canonical history ONLY when such a notice is in
+  # this drain (the same bounded shape as the worktree-merge and fleet
+  # branches), and treat an unreadable history as "cannot prove" — in that
+  # case the per-turn projection is all we have.
+  var seenAgentNoticeIds = initHashSet[string]()
+  var seenAgentNoticeJobs = initHashSet[string]()
+  for m in messages:
+    let notice = m{"notice"}
+    if notice != nil and notice{"kind"}.getStr("") == "subagent-settled":
+      seenAgentNoticeJobs.incl(notice{"jobId"}.getStr(""))
+      seenAgentNoticeIds.incl(notice{"noticeId"}.getStr(""))
+    if m{"mail"} != nil and m{"mail"}{"kind"}.getStr("") == "parent-mail":
+      seenAgentNoticeIds.incl(m{"mail"}{"noticeId"}.getStr(""))
+  var hasAgentSettled = false
+  for n in inbound:
+    if n{"noticeId"} != nil or
+        (n{"kind"}.getStr("") == "subagent-settled" and n{"jobId"} != nil):
+      hasAgentSettled = true
+  if hasAgentSettled:
+    try:
+      for entry in ct.storeListAll("message", sessionId & ":"):
+        let value = entry{"value"}
+        if value{"notice"}{"kind"}.getStr("") == "subagent-settled":
+          seenAgentNoticeJobs.incl(value{"notice"}{"jobId"}.getStr(""))
+          seenAgentNoticeIds.incl(value{"notice"}{"noticeId"}.getStr(""))
+        if value{"mail"}{"kind"}.getStr("") == "parent-mail":
+          seenAgentNoticeIds.incl(value{"mail"}{"noticeId"}.getStr(""))
+    except CatchableError:
+      discard # cannot prove deduplication; the per-turn projection stands
   for n in inbound:
     if n{"kind"}.getStr("") == "worktreemerge":
       if not mergeHistoryKnown: continue
@@ -2509,8 +2558,16 @@ proc drainNotices*(ct: CoreTools, p: var Persister,
       let mailFrom = n{"from"}.getStr("")
       let text = n{"text"}.getStr("")
       let content = "[mail from the parent conversation]\n" & text
+      let noticeId = n{"noticeId"}.getStr("")
+      if noticeId.len > 0 and noticeId in seenAgentNoticeIds:
+        # Already in history (an ack that failed, or a re-read after a turn
+        # cut off post-append): retire it instead of folding it twice.
+        ackAgentNotice(ct, sessionId, noticeId)
+        continue
+      if noticeId.len > 0: seenAgentNoticeIds.incl(noticeId)
       noticeMsg = %*{"role": "user", "content": content,
-                     "mail": {"kind": "parent-mail", "from": mailFrom}}
+                     "mail": {"kind": "parent-mail", "from": mailFrom,
+                              "noticeId": noticeId}}
       eventId["kind"] = %"mail"
       eventId["from"] = %mailFrom
       eventId["content"] = %content
@@ -2546,6 +2603,17 @@ proc drainNotices*(ct: CoreTools, p: var Persister,
       let child = n{"child"}.getStr("")
       let summary = n{"summary"}.getStr("")
       let replyBytes = n{"replyBytes"}.getInt(0)
+      let noticeId = n{"noticeId"}.getStr("")
+      # BOTH lanes read the same record (a mid-turn publish no longer retires
+      # it), so the same settlement can arrive twice in one drain, and an ack
+      # that failed after a committed append can bring it back on the next
+      # turn. Fold it at most once.
+      if (noticeId.len > 0 and noticeId in seenAgentNoticeIds) or
+          (jobId.len > 0 and jobId in seenAgentNoticeJobs):
+        ackAgentNotice(ct, sessionId, noticeId)
+        continue
+      if noticeId.len > 0: seenAgentNoticeIds.incl(noticeId)
+      if jobId.len > 0: seenAgentNoticeJobs.incl(jobId)
       var content = "[subagent " & child & " " & status & "]"
       if summary.len > 0:
         content.add("\n" & summary)
@@ -2556,7 +2624,7 @@ proc drainNotices*(ct: CoreTools, p: var Persister,
       noticeMsg = %*{"role": "user", "content": content,
                      "notice": {"kind": "subagent-settled",
                                 "jobId": jobId, "child": child,
-                                "status": status}}
+                                "status": status, "noticeId": noticeId}}
       eventId["kind"] = %"subagent-settled"
       eventId["jobId"] = %jobId
       eventId["child"] = %child
@@ -2566,6 +2634,11 @@ proc drainNotices*(ct: CoreTools, p: var Persister,
     # 1:1 with the projection, and notices are runtime machinery it may
     # compact away like any other appended history (docs/research/COMPACTION.md §4.2)
     ctxAppend(p, messages, noticeMsg)
+    # Retire the source record ONLY now: the append above committed, which is
+    # the only proof the notice reached the conversation. Both agent lanes use
+    # one ack by the record's own id, so a notice that was published,
+    # re-read, and folded here is retired exactly once.
+    ackAgentNotice(ct, sessionId, n{"noticeId"}.getStr(""))
     if n{"kind"}.getStr("") == "process-exited":
       try:
         discard ct.dispatchToolCall("process_notices",

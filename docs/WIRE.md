@@ -1187,7 +1187,8 @@ Record (store kind `agentnotice`, id `<parentSession>:<zero-padded seq>`):
   "checkCounts": { "contradicted": 1, "checked": 2 },
   "falseCompletions": 1,
   "createdAt": 1765400000.0,
-  "deliveredAt": 1765400001.0, "deliveredVia": "wake|pull" }
+  "deliveredAt": 1765400001.0, "deliveredVia": "wake|pull",
+  "ackedAt": 1765400002.0 }
 ```
 
 The notice is a **pointer, not the reply**: `replyBytes` counts the
@@ -1233,14 +1234,23 @@ before either is attempted:
   machinery about a subagent, never something the human typed.
 - **otherwise** (idle, retired, or no runner) → **the agent component wakes
   the parent** (below); if that is declined the notice stays pending and the
-  parent's next turn pulls every pending notice at the top of the turn
+  parent's next turn reads every pending notice at the top of the turn
   (alongside steer and advisories), marking it `deliveredVia: "pull"`.
 
-Taking the pushed lane first is what prevents double delivery. Notices are
-best-effort throughout: a store or agent-component failure costs a notice,
-never a turn, and a completed job is never turned into a failed call.
-`agent_notices {session?, peek?}` drains manually (on demand) for callers
-that want to look without waiting for a turn.
+**A publish is an attempt; only the ack is a delivery.** Both lanes only
+READ the record, and the payload carries its durable `noticeId`, so the same
+settlement can arrive twice in one drain (published mid-turn and still
+pending) or come back after an ack that failed. The runner folds each notice
+at most once — deduplicated against the current projection and, for a notice
+in this drain, against canonical history, so a compaction that removed an
+appended notice cannot resurrect it — and sends `agent_notices {ack:
+<noticeId>}` only AFTER that append committed. `ackedAt` is therefore the
+delivery truth, and a publish the runner never folded (its runner died, the
+turn was cut off between publish and append) costs nothing: the record is
+still pending and the parent's next turn folds it. `agent_notices
+{session?, peek?}` only lists; `peek` is accepted for compatibility. Notices
+are best-effort throughout: a store or agent-component failure costs a
+notice, never a turn, and a completed job is never turned into a failed call.
 
 ### Busy-parent inbox (a turn cannot close over a settlement)
 
