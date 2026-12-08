@@ -125,6 +125,14 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The manual and WIRE now record the `doctor` tool's declared 240 s transport
+  budget.** The self-test fan-out is sequential with a per-component timeout, so
+  a quick pass can legitimately exceed the 10 s control-plane norm and a deep
+  pass (where `lsp` boots every configured language server) runs for minutes.
+  `doctor` declares `x-harness.timeoutMs: 240000`, published as
+  `toolTimeouts.doctor`, so a client awaiting the call directly waits for the
+  pass instead of applying the control-plane norm and reporting a false
+  `context deadline exceeded`.
 - **The manual and the bundled `niffler-harness` skill now point at the
   installed plugin clone, not a development checkout.** `var/plugins/<pkg>@<ref>`
   is a real git clone and the source its `var/bin/` binary was built from, so it
