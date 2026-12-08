@@ -11,6 +11,7 @@ checkouts, their pinned commits and which note read each one are indexed in
 
 | Document | What it is |
 |---|---|
+| [STEAL-WAVE-3.md](STEAL-WAVE-3.md) | Nov 21–Dec 5 harness shelf scan, with emphasis on DeepSeek Harness, Pi and OpenCode: notice delivery, background Fabric, provider probes, and client settlement UI |
 | [REBOOT.md](REBOOT.md) | The original design rationale (2026-08): processes instead of plugins, NATS as the single backbone, the SDK as the real product, payload/serialization and contract decisions |
 | [EXPERT.md](EXPERT.md) | Design of the `expert` advisory peer: bounded current-turn observation, the stateless LLM judge over a cache-stable knowledge prefix, and the turn-bound `svc.session.<id>.advise` surface |
 | [FABRIC.md](FABRIC.md) | Full design of the `fabric` programmable tool calling and `agent` subagents: architecture, threat model, shipped scope, tests, deferred work |
