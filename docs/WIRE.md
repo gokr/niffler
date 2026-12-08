@@ -1713,6 +1713,34 @@ the human last chose, and both are echoed by the status readback and the turn
 result (`approvals`, `limits`) for UIs. Invalid values are refused with a
 clear error (unknown mode, unknown limit key, out-of-range value).
 
+### Controls while a turn is running
+
+A control call that carries ONLY live controls — `title`, `provider`, `model`,
+`thinking`, `approvals`, `limits`, `roots` — is served **during a running
+turn** instead of being refused with `busy`. The reply is the normal result
+with `applied: true`, `appliesTo: "next-turn"`, and the readback fields
+(`modelOverride`, `providerOverride`, `thinkingEffort`, `approvals`, `limits`,
+`grantedRoots`) so a client can render the change without a second call.
+
+Why this is honest rather than a loosened guarantee: every one of those
+controls is read by a turn only when it STARTS — model/provider/thinking go
+into the request, `approvals` is consulted per dispatch, `limits` are
+snapshotted at turn start, and `roots` feed the workspace set the write fence
+recomputes per dispatch (which is why a grant is the one that can apply *inside*
+the running turn, from its next tool call — the "between tool calls" promise the
+manual already made). A running turn never adopts a new model or effort: its
+request already carries the old ones, and saying so is the point of
+`appliesTo`.
+
+Everything else keeps the `busy` contract, because it genuinely needs the live
+turn's context or protects it: a content/attachment turn (turns never nest), an
+`invoke`, `compact`, `export`, `discovery`, `cwd`, `isolation` (both move a
+fence under a running turn) and `sandbox` (narrowing confinement below a live
+shell). The test is strict — every argument must be a live control — so a bare
+`session {sessionId}` status read is still refused mid-turn. Rationale and the
+copy-and-writeback hazard that makes a naive fix lose the change:
+[research/CONTROL-MIDTURN.md](research/CONTROL-MIDTURN.md).
+
 ### Client tool controls
 
 `session {invoke: {tool, arguments}}` runs one ordinary tool through this

@@ -5367,6 +5367,372 @@ func steerSubject*(sessionId: string): string
   ## Forward declaration: `session {stop: true}` publishes to this subject, and
   ## it is defined far below with the turn machinery.
 
+const liveControlKeys* = ["title", "provider", "model", "thinking", "approvals",
+                          "limits", "roots"]
+  ## The conversation controls that can be applied to a RUNNING conversation
+  ## (docs/research/CONTROL-MIDTURN.md). Every one of them is read by a turn
+  ## only when that turn starts — model/thinking/provider go into the request,
+  ## approvals are consulted per dispatch, limits are snapshotted, roots feed
+  ## the workspace set the fence recomputes per dispatch — so applying one
+  ## mid-turn is honest: it takes effect from the next turn (or, for roots,
+  ## from the next tool call), never inside the one already running.
+  ##
+  ## Deliberately NOT here: `cwd` and `isolation` (they move a fence under a
+  ## running turn), `sandbox` (narrows confinement below a live shell),
+  ## `compact`, `export`, `invoke`, `discovery` (they read or mutate the live
+  ## projection). Those keep being refused with `busy`.
+
+type ControlApply* = object
+  handled*: bool     ## at least one live control key was present
+  error*: JsonNode   ## nil on success; an {"error": …} object otherwise
+  applied*: JsonNode ## readback of the fields this call changed
+
+proc applyLiveControls*(ct: CoreTools, sessionId, workspace: string,
+                        args: JsonNode, allowDispatch, isChild: bool):
+                          ControlApply =
+  ## Validate, persist and report the live conversation controls.
+  ##
+  ## ONE implementation, two callers: `handleSessionCall` (the runner's normal
+  ## path, where a turn may follow) and the runner's mid-turn pump, which
+  ## serves these controls while a turn is running instead of answering
+  ## `busy`. The anti-mirror rule is why this is a proc rather than a copy:
+  ## two definitions of "what a valid thinking level is" drift, and the one
+  ## people read is the wrong one.
+  ##
+  ## It is written against the conversation HEADER (plus the `grantedroot`
+  ## document for `roots`), never against a `Session` — that is what makes it
+  ## callable without the live turn's context. The caller is responsible for
+  ## copying `applied` onto its in-memory session.
+  ##
+  ## `allowDispatch` is false in the mid-turn path, where a bus call from
+  ## inside an in-flight dispatch would re-enter the dispatch gate on a
+  ## queue that could hand back another control. The one dispatch a control
+  ## wants is the provider pin for a model selection; with dispatch denied the
+  ## model is recorded alone and the pin is deferred (the runner heals a
+  ## half-pin when it next loads the header, and reconcileLiveControls does
+  ## it at the end of the running turn).
+  result = ControlApply(handled: false, error: nil, applied: newJObject())
+  if args == nil or args.kind != JObject: return
+  var touched = false
+  for key in liveControlKeys:
+    if args.hasKey(key): touched = true
+  if not touched: return
+  result.handled = true
+  let applied = result.applied
+  # A subagent inherits its parent's controls; only the human driving the
+  # conversation may change them. Checked from the durable lineage relation
+  # (never from anything the caller supplies), and ONLY for the controls that
+  # are policy rather than presentation.
+  proc refuseBecauseChild(): JsonNode =
+    %*{"error": "conversation controls are human-only: a subagent inherits " &
+               "its parent's settings and cannot change them",
+       "code": "human-only"}
+  let policyKeys = ["approvals", "limits", "roots"]
+  var touchesPolicy = false
+  for key in policyKeys:
+    if args.hasKey(key): touchesPolicy = true
+  if touchesPolicy and isChild:
+    result.error = refuseBecauseChild()
+    return
+
+  if args.hasKey("title"):
+    let title = args{"title"}.getStr("").strip()
+    if title.len > 0:
+      ct.updateConversationHeader(sessionId, %*{"title": shortTitle(title)})
+      applied["title"] = %shortTitle(title)
+
+  # Provider and model form ONE pin: a model id is only meaningful under the
+  # provider it was chosen from, so a model-only selection resolves the
+  # effective provider at the moment of selection and persists both fields in
+  # the same header write. Without that, `modelOverride` alone kept resolving
+  # against whatever the harness-global provider happened to be later.
+  var providerPin = ""
+  var modelSelection = ""
+  if args.hasKey("provider"):
+    providerPin = args{"provider"}.getStr("").strip()
+    if providerPin.len == 0:
+      # Clearing the provider clears the model with it: a model without its
+      # provider is the half-pin this comment exists to prevent.
+      ct.updateConversationHeader(sessionId,
+        %*{"providerOverride": "", "modelOverride": ""})
+      applied["providerOverride"] = %""
+      applied["modelOverride"] = %""
+      modelSelection = ""
+    else:
+      ct.updateConversationHeader(sessionId, %*{"providerOverride": providerPin})
+      applied["providerOverride"] = %providerPin
+  if args.hasKey("model"):
+    modelSelection = args{"model"}.getStr("").strip()
+    var pinned = providerPin
+    if modelSelection.len > 0 and pinned.len == 0:
+      let header = loadConversationHeader(ct, sessionId)
+      pinned = header{"providerOverride"}.getStr("").strip()
+    if modelSelection.len > 0 and pinned.len == 0:
+      if allowDispatch:
+        try:
+          let res = ct.dispatchToolCall("llm_resolve",
+            %*{"model": modelSelection}, 10_000)
+          pinned = res{"provider"}.getStr("").strip()
+        except CatchableError:
+          discard     # the turn surfaces an unresolvable model itself
+      else:
+        applied["providerPin"] = %"deferred"
+    ct.updateConversationHeader(sessionId, %*{
+      "providerOverride": pinned, "modelOverride": modelSelection})
+    applied["modelOverride"] = %modelSelection
+    applied["providerOverride"] = %pinned
+
+  if args.hasKey("thinking"):
+    let effort = args{"thinking"}.getStr("").strip()
+    if effort notin ["", "none", "minimal", "low", "medium", "high", "xhigh",
+                     "max"]:
+      result.error = %*{"error": "thinking must be none, minimal, low, medium, high, xhigh or max (empty clears)"}
+      return
+    ct.updateConversationHeader(sessionId, %*{"thinkingEffort": effort})
+    applied["thinkingEffort"] = %effort
+
+  # `ask` is persisted as "ask", not as "" (it used to be: every non-auto value
+  # collapsed to ""). With an instance default of auto the empty value cannot
+  # express the human's decision to gate THIS conversation — the load site
+  # reads a missing key as "no decision" and falls back to auto — so "switch
+  # this one back to asking" would silently do nothing. `""` still means
+  # silence, i.e. the instance default.
+  if args.hasKey("approvals"):
+    let mode = args{"approvals"}.getStr("").strip().toLowerAscii()
+    if mode notin ["", "ask", "auto"]:
+      result.error = %*{"error": "approvals must be ask or auto (empty clears)"}
+      return
+    ct.updateConversationHeader(sessionId, %*{"approvals": mode})
+    applied["approvals"] = %(if mode.len > 0: mode else: defaultApprovalMode())
+
+  if args.hasKey("limits"):
+    let raw = args{"limits"}
+    if raw.kind != JObject:
+      result.error = %*{"error": "limits must be an object of rounds/tokens/seconds"}
+      return
+    var limitRounds = 0
+    var limitTokens = 0
+    var limitSeconds = 0
+    for key, fieldValue in raw:
+      if key notin ["rounds", "tokens", "seconds"]:
+        result.error = %*{"error": "unknown limit " & key &
+                          " (rounds, tokens, seconds)"}
+        return
+      if fieldValue.kind != JNull and fieldValue.kind != JInt:
+        result.error = %*{"error": "limit " & key &
+                          " must be a positive integer"}
+        return
+    for dimension in ["rounds", "tokens", "seconds"]:
+      let wanted = raw{dimension}
+      if wanted == nil or wanted.kind == JNull: continue
+      let value = wanted.getInt(0)
+      # Bounds keep a typo (/limit seconds=100000000) from parking a turn for
+      # weeks; the ceiling is generous, not protective.
+      let ceiling = case dimension
+        of "rounds": 200
+        of "seconds": 86_400
+        else: 10_000_000
+      if value < 1 or value > ceiling:
+        result.error = %*{"error": "limit " & dimension &
+          " must be between 1 and " & $ceiling}
+        return
+      case dimension
+      of "rounds": limitRounds = value
+      of "tokens": limitTokens = value
+      else: limitSeconds = value
+    ct.updateConversationHeader(sessionId,
+      %*{"limits": %*{"rounds": limitRounds, "tokens": limitTokens,
+                      "seconds": limitSeconds}})
+    applied["limits"] = %*{"rounds": limitRounds, "tokens": limitTokens,
+                           "seconds": limitSeconds}
+
+  if args.hasKey("roots"):
+    let raw = args{"roots"}
+    if raw.kind != JObject:
+      result.error = %*{"error": "roots must be an object with add/remove arrays of paths"}
+      return
+    for key in raw.keys:
+      if key notin ["add", "remove"]:
+        result.error = %*{"error": "unknown roots field " & key & " (add, remove)"}
+        return
+    var roots = grantedRootsFor(ct, sessionId)
+    for key in ["add", "remove"]:
+      let list = raw{key}
+      if list == nil: continue
+      if list.kind != JArray:
+        result.error = %*{"error": "roots." & key & " must be an array of paths"}
+        return
+      for item in list:
+        if item.kind != JString or item.getStr().strip().len == 0:
+          result.error = %*{"error": "roots." & key &
+                            " entries must be nonempty path strings"}
+          return
+        let path = item.getStr().strip()
+        if path == "/":
+          result.error = %*{"error": "refusing to grant the filesystem root as a conversation root"}
+          return
+        if not path.isAbsolute():
+          result.error = %*{"error": "root must be absolute (got " & path &
+            ") — a relative path would depend on where the harness runs"}
+          return
+        # Normalize through the same helper the workspace set uses, so a grant
+        # and the fence it feeds cannot disagree about the spelling.
+        let norm = normalizeRoot(path)
+        if norm.len == 0 or not dirExists(norm):
+          result.error = %*{"error": "root is not an existing directory: " & path}
+          return
+        if norm == normalizeRoot(workspace):
+          result.error = %*{"error": "that path is already the primary workspace"}
+          return
+        if key == "add":
+          if norm notin roots: roots.add norm
+        else:
+          roots = roots.filterIt(it != norm)
+    let capped = roots[0 ..< min(roots.len, maxWorkspaceRoots - 1)]
+    if not ct.saveGrantedRoots(sessionId, workspace, capped):
+      result.error = %*{"error": "could not persist the root change; the conversation's roots are unchanged (is the store reachable?)"}
+      return
+    # Rebuild the cached workspace set so the NEXT dispatch (and the write
+    # fence inside it) sees the change without a runner restart. A turn already
+    # in flight keeps the set it started with, which is the documented
+    # between-calls guarantee — and is why this control is safe to serve
+    # mid-turn at all.
+    if ct.nested != nil: ct.nested.rootsKey = ""
+    ct.updateConversationHeader(sessionId, %*{"grantedRoots": capped})
+    applied["grantedRoots"] = %capped
+
+proc reconcileLiveControls*(ct: CoreTools, entry: var Session, sessionId: string) =
+  ## Re-read the live controls from their durable records at the END of a turn,
+  ## before the session object is written back.
+  ##
+  ## Two reasons this is not redundant:
+  ##   * a control applied while the turn was running (the mid-turn pump, or a
+  ##     second client on the same conversation) lives in the header, and the
+  ##     in-memory copy would otherwise overwrite it on writeback — the store
+  ##     must win, which is what the `grantedRoots` field docstring already
+  ##     claimed while the code did the opposite;
+  ##   * a model selection applied with dispatch denied could not resolve its
+  ##     provider pin; the turn is over now, so the half-pin is healed here
+  ##     rather than waiting for the next runner resume.
+  ##
+  ## Isolation, cwd and the sandbox policy are NOT re-read: they are refused
+  ## mid-turn precisely because a running turn owns them.
+  let header = loadConversationHeader(ct, sessionId)
+  entry.providerOverride = header{"providerOverride"}.getStr("")
+  entry.modelOverride = header{"modelOverride"}.getStr("")
+  entry.thinkingEffort = header{"thinkingEffort"}.getStr("")
+  let storedMode = header{"approvals"}.getStr("")
+  entry.approvalMode = if storedMode.len > 0: storedMode
+                       else: defaultApprovalMode()
+  let storedLimits = header{"limits"}
+  if storedLimits != nil and storedLimits.kind == JObject:
+    entry.limitRounds = storedLimits{"rounds"}.getInt(0)
+    entry.limitTokens = storedLimits{"tokens"}.getInt(0)
+    entry.limitSeconds = storedLimits{"seconds"}.getInt(0)
+  else:
+    entry.limitRounds = 0
+    entry.limitTokens = 0
+    entry.limitSeconds = 0
+  entry.grantedRoots = grantedRootsFor(ct, sessionId)
+  if ct.nested != nil: ct.nested.rootsKey = ""
+  if entry.providerOverride.len == 0 and entry.modelOverride.len > 0:
+    try:
+      let healed = ct.dispatchToolCall("llm_resolve",
+        %*{"model": entry.modelOverride}, 10_000)
+      let resolvedProvider = healed{"provider"}.getStr("").strip()
+      if resolvedProvider.len > 0:
+        entry.providerOverride = resolvedProvider
+        ct.updateConversationHeader(sessionId,
+          %*{"providerOverride": entry.providerOverride})
+    except CatchableError:
+      discard
+
+proc applyLiveControlsTo(ct: CoreTools, entry: var Session, sessionId: string,
+                         args: JsonNode, allowDispatch: bool): JsonNode =
+  ## Run `applyLiveControls` and copy its readback onto the in-memory session.
+  ## Returns nil on success, or the {"error": …} object to hand back to the
+  ## caller. An error leaves BOTH records untouched where it was raised: every
+  ## field is validated before it is persisted, and the readback is only
+  ## copied when the whole call succeeded.
+  var isChild = false
+  try:
+    let lineage = ct.storeGetItem("sessionmeta", sessionId).value
+    if lineage != nil and lineage.kind == JObject:
+      isChild = lineage{"parent"}.getStr("").len > 0
+  except CatchableError:
+    isChild = false
+  let outcome = applyLiveControls(ct, sessionId, entry.workspace, args,
+                                  allowDispatch, isChild)
+  if outcome.error != nil: return outcome.error
+  if not outcome.handled: return nil
+  let applied = outcome.applied
+  if applied.hasKey("providerOverride"):
+    entry.providerOverride = applied{"providerOverride"}.getStr("")
+  if applied.hasKey("modelOverride"):
+    entry.modelOverride = applied{"modelOverride"}.getStr("")
+  if applied.hasKey("thinkingEffort"):
+    entry.thinkingEffort = applied{"thinkingEffort"}.getStr("")
+  if applied.hasKey("approvals"):
+    entry.approvalMode = applied{"approvals"}.getStr("")
+  if applied.hasKey("limits"):
+    entry.limitRounds = applied{"limits"}{"rounds"}.getInt(0)
+    entry.limitTokens = applied{"limits"}{"tokens"}.getInt(0)
+    entry.limitSeconds = applied{"limits"}{"seconds"}.getInt(0)
+  if applied.hasKey("grantedRoots"):
+    entry.grantedRoots = @[]
+    for r in applied{"grantedRoots"}:
+      entry.grantedRoots.add r.getStr("")
+
+proc serveLiveControlMidTurn*(ct: CoreTools, args: JsonNode,
+                              workspace: string): JsonNode =
+  ## Serve one `session` call that carries ONLY live controls, while a turn is
+  ## running (called from the runner's mid-turn pump instead of answering
+  ## `busy`). Returns nil when the call is not eligible — the caller then keeps
+  ## the existing refusal.
+  ##
+  ## Eligibility is deliberately strict: every argument must be a live control
+  ## (plus `sessionId`), and at least one must be present. That keeps a bare
+  ## `session {sessionId}` status read refused (it would re-enter the live
+  ## conversation's projection) and keeps `cwd`, `isolation`, `sandbox`,
+  ## `compact`, `export`, `invoke` and real turns refused.
+  if args == nil or args.kind != JObject: return nil
+  var live = false
+  for key, _ in args:
+    if key == "sessionId": continue
+    if key notin liveControlKeys: return nil
+    live = true
+  if not live: return nil
+  let sessionId = args{"sessionId"}.getStr("")
+  if sessionId.len == 0: return nil
+  # The workspace comes from the LIVE session, not the header: a conversation's
+  # first turn has no `cwd` in its header yet (the field is written only when
+  # the workspace was CHOSEN), and a grant must be normalized and compared
+  # against the tree the conversation is actually in. No live session means the
+  # caller is not this runner's conversation — keep the refusal.
+  if workspace.len == 0: return nil
+  var entry = Session(workspace: workspace)
+  let failure = applyLiveControlsTo(ct, entry, sessionId, args,
+                                    allowDispatch = false)
+  if failure != nil: return failure
+  # Echo what was applied, in the same field names the status readback uses,
+  # so a client can render the change without a second call — and state the
+  # boundary explicitly: the RUNNING turn cannot adopt it.
+  result = %*{
+    "ok": true, "sessionId": sessionId,
+    "applied": true,
+    "appliesTo": "next-turn",
+    "modelOverride": entry.modelOverride,
+    "providerOverride": entry.providerOverride,
+    "thinkingEffort": entry.thinkingEffort,
+    "approvals": entry.approvalMode,
+    "limits": %*{"rounds": entry.limitRounds, "tokens": entry.limitTokens,
+                 "seconds": entry.limitSeconds},
+    "grantedRoots": %entry.grantedRoots,
+    "note": "the running turn keeps the settings it started with; this " &
+            "applies from your next turn on (a granted root applies from the " &
+            "next tool call)"}
+
+
 proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
                          sessions: var Table[string, Session],
                          caller = ""): JsonNode =
@@ -5602,15 +5968,12 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
   # gate mode and soft turn limits. Both are mutable per conversation — unlike
   # the frozen job-scoping args below — and both are accepted on a call with no
   # content (a control call runs no inference).
-  let hasApprovals = args.kind == JObject and args.hasKey("approvals")
-  let hasLimits = args.kind == JObject and args.hasKey("limits")
   # Granted roots: the human widening this conversation's writable/readable
   # set. Accepted on a content-less control call like the others, and applied
   # between tool calls only. The value is an object {add, remove} of path
   # arrays; the whole list is validated and persisted before it takes effect,
   # and a persistence failure refuses the change rather than activating a live
   # policy that would not survive a restart.
-  let hasRoots = args.kind == JObject and args.hasKey("roots")
   # Per-conversation write scope (WORKTREES.md §4.5). Human-only, exactly like
   # `roots`: not in the `session` tool schema, so the model cannot widen or
   # narrow its own scope through the control channel. "worktree" narrows the
@@ -6421,37 +6784,19 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
   # harness-global active provider happened to be later: another UI's
   # provider switch silently sent the model to a provider that may not serve
   # it, while the conversation still displayed the old provider.
-  if args.kind == JObject and args.hasKey("provider"):
-    entry.providerOverride = args{"provider"}.getStr("").strip()
-    ct.updateConversationHeader(sessionId,
-      %*{"providerOverride": entry.providerOverride})
-  if args.kind == JObject and args.hasKey("model"):
-    entry.modelOverride = args{"model"}.getStr("").strip()
-    if entry.modelOverride.len > 0 and entry.providerOverride.len == 0:
-      # Pin the provider the model resolves under, atomically with the model
-      # below. A resolution failure is not fatal to the selection (the turn
-      # will surface it), but it must not fabricate a pin either.
-      try:
-        var pinArgs = %*{"model": entry.modelOverride}
-        let pinned = ct.dispatchToolCall("llm_resolve", pinArgs, 10_000)
-        let resolvedProvider = pinned{"provider"}.getStr("").strip()
-        if resolvedProvider.len > 0:
-          entry.providerOverride = resolvedProvider
-      except CatchableError:
-        discard
-    ct.updateConversationHeader(sessionId, %*{
-      "providerOverride": entry.providerOverride,
-      "modelOverride": entry.modelOverride})
-  if args.kind == JObject and args.hasKey("thinking"):
-    entry.thinkingEffort = args{"thinking"}.getStr("").strip()
-    if entry.thinkingEffort notin ["", "none", "minimal", "low", "medium",
-                                   "high", "xhigh", "max"]:
-      return %*{"error": "thinking must be none, minimal, low, medium, high, xhigh or max (empty clears)"}
-    ct.updateConversationHeader(sessionId,
-      %*{"thinkingEffort": entry.thinkingEffort})
-  # Isolation is a scope, so it is decided BEFORE the turn's dispatch context
-  # is built and never mid-turn: a turn already running keeps the set it
-  # started with, the documented between-calls guarantee (same rule as roots).
+  # Model, provider, thinking, approvals, limits, roots and the title are the
+  # LIVE controls: one implementation, shared with the runner's mid-turn pump
+  # (docs/research/CONTROL-MIDTURN.md). A turn that follows this call reads
+  # them when it starts, so applying them here and applying them while a turn
+  # runs are the same operation with the same promise.
+  block:
+    let failure = applyLiveControlsTo(ct, entry, sessionId, args,
+                                      allowDispatch = true)
+    if failure != nil: return failure
+  # Isolation is NOT a live control: it is a scope, decided BEFORE the turn's
+  # dispatch context is built and never mid-turn. A turn already running keeps
+  # the set it started with (the documented between-calls guarantee), and the
+  # mid-turn pump keeps refusing it because it moves a write-claim boundary.
   if hasIsolation:
     let mode = args{"isolation"}.getStr("").strip().toLowerAscii()
     if mode notin ["", "shared", "worktree"]:
@@ -6480,71 +6825,10 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
       # change without a runner restart (the key is what the cache compares).
       ct.nested.rootsKey = ""
     ct.updateConversationHeader(sessionId, %*{"isolation": mode})
-
-  # Conversation controls: presence of the key means set (an empty `approvals`
-  # clears to ask, an all-zero `limits` object clears all three). They apply
-  # from the NEXT turn on and are persisted before the turn runs, so a crash
-  # mid-turn cannot lose a human's choice.
-  #
-  # `ask` is persisted as "ask", not as "" (it used to be: every non-auto
-  # value collapsed to ""). With an instance default of auto the empty value
-  # cannot express the human's decision to gate THIS conversation — the load
-  # site reads a missing key as "no decision" and falls back to auto — so the
-  # temporary "switch this one back to asking" would silently do nothing.
-  # Clearing (`""`) still means silence, i.e. back to the instance default.
-  if hasApprovals:
-    let mode = args{"approvals"}.getStr("").strip().toLowerAscii()
-    if mode notin ["", "ask", "auto"]:
-      return %*{"error": "approvals must be ask or auto (empty clears)"}
-    entry.approvalMode = if mode.len > 0: mode else: defaultApprovalMode()
-    # Persist the DECISION, not the effective mode: "" is silence (the
-    # instance default applies now and may change later), while "ask"/"auto"
-    # are pinned choices. Writing the effective value would weld today's
-    # default into the header of every conversation that ever cleared it.
-    ct.updateConversationHeader(sessionId, %*{"approvals": mode})
-  if hasRoots:
-    let raw = args{"roots"}
-    if raw.kind != JObject:
-      return %*{"error": "roots must be an object with add/remove arrays of paths"}
-    for key in raw.keys:
-      if key notin ["add", "remove"]:
-        return %*{"error": "unknown roots field " & key & " (add, remove)"}
-    let workspace = entry.workspace
-    var roots = grantedRootsFor(ct, sessionId)
-    for key in ["add", "remove"]:
-      let list = raw{key}
-      if list == nil: continue
-      if list.kind != JArray:
-        return %*{"error": "roots." & key & " must be an array of paths"}
-      for item in list:
-        if item.kind != JString or item.getStr().strip().len == 0:
-          return %*{"error": "roots." & key & " entries must be nonempty path strings"}
-        let path = item.getStr().strip()
-        if path == "/":
-          return %*{"error": "refusing to grant the filesystem root as a conversation root"}
-        if not path.isAbsolute():
-          return %*{"error": "root must be absolute (got " & path & ") — a relative path would depend on where the harness runs"}
-        # Normalize through the same helper the workspace set uses, so a grant
-        # and the fence it feeds cannot disagree about the spelling.
-        let norm = normalizeRoot(path)
-        if norm.len == 0 or not dirExists(norm):
-          return %*{"error": "root is not an existing directory: " & path}
-        if norm == normalizeRoot(workspace):
-          return %*{"error": "that path is already the primary workspace"}
-        if key == "add":
-          if norm notin roots: roots.add norm
-        else:
-          roots = roots.filterIt(it != norm)
-    let capped = roots[0 ..< min(roots.len, maxWorkspaceRoots - 1)]
-    if not ct.saveGrantedRoots(sessionId, workspace, capped):
-      return %*{"error": "could not persist the root change; the conversation's roots are unchanged (is the store reachable?)"}
-    # Rebuild the cached workspace set so the NEXT dispatch (and the write
-    # fence inside it) sees the change without a runner restart. A turn already
-    # in flight keeps the set it started with, which is the documented
-    # between-calls guarantee.
-    if ct.nested != nil: ct.nested.rootsKey = ""
-    entry.grantedRoots = capped
-    ct.updateConversationHeader(sessionId, %*{"grantedRoots": capped})
+  # Approvals, limits and roots were applied above by applyLiveControlsTo (one
+  # copy of the policy, shared with the mid-turn pump). The blocks that used to
+  # live here duplicated exactly those rules; nothing else in this region
+  # depended on them.
   if hasSandbox:
     # stage A: persist the human's decision, enforce nothing yet.
     #
@@ -6643,47 +6927,6 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
     if ct.nested != nil: ct.nested.sandboxKey = ""
     ct.updateConversationHeader(sessionId, %*{
       "sandbox": %*{"enabled": policy.enabled, "rev": saved.rev}})
-  if hasLimits:
-    let raw = args{"limits"}
-    if raw.kind != JObject:
-      return %*{"error": "limits must be an object of rounds/tokens/seconds"}
-    for key, fieldValue in raw:
-      if key notin ["rounds", "tokens", "seconds"]:
-        return %*{"error": "unknown limit " & key &
-                            " (rounds, tokens, seconds)"}
-      if fieldValue.kind != JNull and fieldValue.kind != JInt:
-        return %*{"error": "limit " & key & " must be a positive integer"}
-    var limitRounds = 0
-    var limitTokens = 0
-    var limitSeconds = 0
-    for dimension in ["rounds", "tokens", "seconds"]:
-      let wanted = raw{dimension}
-      if wanted == nil or wanted.kind == JNull: continue
-      let value = wanted.getInt(0)
-      # Bounds keep a typo (/limit seconds=100000000) from parking a turn for
-      # weeks; the ceiling is generous, not protective.
-      let ceiling = case dimension
-        of "rounds": 200
-        of "seconds": 86_400
-        else: 10_000_000
-      if value < 1 or value > ceiling:
-        return %*{"error": "limit " & dimension & " must be between 1 and " &
-                            $ceiling}
-      case dimension
-      of "rounds": limitRounds = value
-      of "tokens": limitTokens = value
-      else: limitSeconds = value
-    entry.limitRounds = limitRounds
-    entry.limitTokens = limitTokens
-    entry.limitSeconds = limitSeconds
-    ct.updateConversationHeader(sessionId,
-      %*{"limits": %*{"rounds": limitRounds, "tokens": limitTokens,
-                      "seconds": limitSeconds}})
-  if hasTitle:
-    var title = args{"title"}.getStr("").strip()
-    if title.len > 0:
-      ct.updateConversationHeader(sessionId, %*{"title": shortTitle(title)})
-
   proc onEvent(kind: string, data: JsonNode) {.closure.} =
     let env = Envelope(v: 1, id: newId(), kind: ekEvent, payload: data)
     ct.nc.publish("ev.session." & sanitizeSessionId(sessionId) & "." & kind,
@@ -7200,6 +7443,13 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
       ct.approval.approvalMode = ""
       ct.approval.taskPolicy = nil
 
+  # Publish the session into the runner's table BEFORE the turn runs, not
+  # only at its end. Two readers depend on it while the turn is live, and both
+  # would otherwise have to guess: the mid-turn pump (which validates a root
+  # grant against the workspace the conversation is actually in) and any later
+  # readback that must not reopen the projection. The end-of-turn write below
+  # remains authoritative — it is the one that reconciles the live controls.
+  sessions[sessionId] = entry
   var turnError = ""
   var turnAcct: TurnAccounting
   var reply = ""
@@ -7281,6 +7531,13 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
     except CatchableError as e:
       echo "core: WARNING completion receipt not confirmed: " & e.msg
   if entry.persister.persistenceFailures == failuresBeforeTurn:
+    # The store wins for the LIVE controls (docs/research/CONTROL-MIDTURN.md):
+    # a control applied while this turn was running — the runner's mid-turn
+    # pump, or a second client — lives in the header, and writing back the copy
+    # the turn started with would silently undo it. Healing a half-pin (a model
+    # selected while dispatch was denied) also happens here, now that the turn
+    # is over.
+    reconcileLiveControls(ct, entry, sessionId)
     sessions[sessionId] = entry
   else:
     sessions.del(sessionId) # rebuild and repair the durable tail next time

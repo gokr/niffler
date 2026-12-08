@@ -6,6 +6,22 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Conversation controls no longer need a stopped turn.** Model, provider,
+  thinking effort, approvals, limits, roots and the title used to answer
+  `busy` mid-turn, so switching model or granting a root meant stopping the
+  work. Core now serves exactly those calls from the runner's mid-turn pump
+  (one implementation, `applyLiveControls`, shared with the normal path and
+  written against the conversation header), reporting
+  `appliesTo: "next-turn"` because a running turn keeps the settings it
+  started with; a granted root applies from the next tool call, which the
+  write fence already recomputes per dispatch. Real turns, `invoke`,
+  `compact`, `export`, `cwd`, `isolation` and `sandbox` still refuse with
+  `busy`. The live controls are now re-read from the store at the end of a
+  turn, so a control applied while the turn was running cannot be undone by
+  the turn's writeback. See docs/research/CONTROL-MIDTURN.md.
+
 ### Fixed
 
 - **A settlement notice can no longer be lost by a publish the runner never

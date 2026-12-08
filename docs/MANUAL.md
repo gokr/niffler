@@ -1577,6 +1577,16 @@ separate replaceable component — [COMPACTION.md](COMPACTION.md)):
   Both fields are absent when nothing determined it, and absence is never read
   as "text-only".
 
+- **Controls work while a turn is running.** Model, provider, thinking
+  effort, approvals, limits, roots and the title are applied immediately even
+  mid-turn and report `appliesTo: "next-turn"` — the running turn keeps the
+  settings it started with, so you no longer have to stop a turn to switch
+  model or grant a root. A granted root is the one that can take effect inside
+  the running turn, from its next tool call. `cwd`, `isolation`, `sandbox`,
+  compaction and a new prompt still wait for the turn to finish, and a bare
+  status read is still refused mid-turn (docs/WIRE.md "Controls while a turn is
+  running").
+
 - `session {roots: {add?: [path], remove?: [path]}}` is how the **human**
   widens a conversation's workspace set — the fix for `[E_WRITE_OUTSIDE] … is
   outside this conversation's workspace` when the work belongs in a sibling
