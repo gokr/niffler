@@ -2323,6 +2323,75 @@ messages, `rank` orders by relevance, `snippet` marks the matched span.
   below the harness's 8MiB. A publish over the cap fails and reports the
   size against the server's `max_payload`.
 
+## Cost accounting (`cost`, `limits.costUsd`)
+
+Every model in the resolved catalog already carried `cost.input`, `cost.output`
+and `cost.cache_read` (models.dev shape, **USD per 1M tokens**) and nothing read
+them, so a user watching a long autonomous run could see rounds and tokens but
+not whether a turn cost $0.02 or $2 — and had no way to stop a runaway loop on
+spend.
+
+### The `cost` object
+
+Rides the **same frame as the token counters it derives from**: `usage.cost` on
+the terminal turn/`done` frame and the session result, so a driver that already
+reads usage needs no second subscription.
+
+```
+{usd: <float|null>, microUsd: <int>, unpriced: bool, reason?: string,
+ model: "<what answered>", tokens: {uncachedPrompt, cachedPrompt, completion},
+ price: {input, output, cacheRead, unit, source}}
+```
+
+- **`usd` is `null` when unpriced, ALWAYS with `unpriced: true` and a `reason`**
+  — never `0`, which is indistinguishable from a genuinely free/local model.
+  The distinction is the whole point: "nothing was charged" and "nobody knows
+  what this cost" are different facts.
+- **`microUsd` is the exact integer** beside the display float. The ledger
+  counts micro-dollars because a float accumulated across a long conversation
+  drifts, and a re-derived total then disagrees with the per-turn frames.
+- **Cache reads are billed at `cache_read`, not `input`.** A cached prompt token
+  is a different product; billing it as input overstates a cache-friendly
+  harness by the whole point of prompt caching.
+  `usd = ((prompt − cached)·input + cached·cache_read + completion·output)/1e6`
+- **Priced from what ANSWERED** (`model` is the model in the response, so a
+  provider fallback is costed as what ran), never the requested pin.
+- **Rounding happens once per response**, not per component — three terms
+  rounded separately compound up to ~1.5 µUSD of error each time.
+
+### Persistence
+
+The cumulative total lives in the conversation header as `costMicroUsd` plus a
+**sticky** `costUnpriced`: once any response in a conversation used an unpriced
+model the total is unknown, and it is never presented as a number afterwards. It
+is recovered on resume beside `promptTokens`/`cacheRead`, so a restarted runner
+continues the ledger instead of restarting it.
+
+`session_info` exposes the same as `cost {unpriced, microUsd, usd, reason?}` —
+the read path for `cli`, the SPA and `niffler-tui`, so a client does not have to
+accumulate status frames.
+
+### The soft limit
+
+`/limit {costUsd: N}` (dollars, a float) is a **per-turn** soft budget, a peer of
+`rounds`/`tokens`/`seconds`: reaching it asks the human over the existing
+approval transport, and a decline ends the turn as `budget-exhausted` with a
+reason naming cost. `NIF_AUTO_CONTINUE=1` (or `NIF_AUTO_APPROVE=1`, which this
+repo's tests use) grants the extension. `/limit {}` clears it; unset changes
+nothing. An unpriced model can never trip it — there is no number to compare —
+which is why the unpriced rule above matters operationally and not just for
+display.
+
+Spend is checked **before each round**, like the other soft limits: the point is
+to stop spending, so a round that has already been paid for cannot be the thing
+that trips it.
+
+### Non-goals
+
+No provider billing calls, no invoice reconciliation, no automatic model
+downgrade, and no cross-conversation rollup — children keep their own meters, so
+a parent's total excludes its subagents' spend.
+
 ## Completion claims (`toolreceipt`, `false_completions`)
 
 A subagent settles with **prose**, and nothing checked it: `agent_run` /

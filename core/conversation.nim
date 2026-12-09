@@ -32,6 +32,7 @@ import admission
 import taskpolicy
 import ../sdk/niffler/codingartifact
 import ../sdk/niffler/sandboxpolicy
+import ../sdk/niffler/costmeter
 import attachments
 import approval
 # The wake/notice rules live in a leaf module so `dispatch` (which publishes
@@ -250,6 +251,18 @@ type
     ## a healthy session stays well under 50% after the first turns.
     cachePrompt*: int    ## Σ prompt_tokens over responses reporting usage
     cacheRead*: int      ## Σ cached_tokens (provider-served prefix hits)
+    costMicroUsd*: int   ## Σ cost of this conversation's responses, in
+                         ## MICRO-dollars (issue #82): integers, because a float
+                         ## ledger drifts and a re-derived total disagrees with
+                         ## the per-turn frames
+    costMicrosAtTurnStart*: int
+                         ## the conversation total when this turn began: the
+                         ## per-turn cost limit is a TURN budget, so it must not
+                         ## fire on spend from earlier turns
+    costUnpriced*: bool  ## sticky: TRUE once any response had no catalog price.
+                         ## The total is then UNKNOWN, and must never be
+                         ## presented as a number (a $0.00 would say the run was
+                         ## free, which is a different and wrong claim)
     ## Context identity (docs/research/COMPACTION.md §4.2): the node ledger
     ## is 1:1 with the projection (Session.messages) and canonicalHigh is
     ## the highest canonical seq represented in context — appends continue
@@ -308,7 +321,9 @@ type
                              ## `enforced: false` (SANDBOX-NEXT-SLICE.md).
     limitRounds*: int        ## the human's SOFT turn limits (/limit): when one
     limitTokens*: int        ## is reached the turn ASKS whether it may keep
-    limitSeconds*: int       ## going (0 = unset). The scoping budgets above
+    limitSeconds*: int
+    limitCostMicros*: int  ## per-turn soft spend budget in MICRO-dollars
+                           ## (issue #82); 0 = unset, which changes nothing       ## going (0 = unset). The scoping budgets above
                              ## stay hard — a job cannot negotiate its budget
     exposure*: ToolExposure
     taskPolicy*: JsonNode   ## Effective unattended task policy
@@ -361,6 +376,11 @@ type
     reasoningReported*: bool
     provider*: string      ## provider/model of the last successful response
     model*: string
+    cost*: CostDelta       ## what this turn cost (issue #82); -1/`unpriced`
+                           ## when a model had no catalog price, never a
+                           ## fabricated zero
+    costModel*: string     ## the model the price came FROM (what answered,
+                           ## not what was requested)
 
 proc usageJson*(a: TurnAccounting): JsonNode =
   ## The per-turn usage object, shared verbatim by the final session result
@@ -389,6 +409,12 @@ proc usageJson*(a: TurnAccounting): JsonNode =
   if a.cacheReadReported: result["cacheReadTokens"] = %a.cacheReadTokens
   if a.cacheWriteReported: result["cacheWriteTokens"] = %a.cacheWriteTokens
   if a.reasoningReported: result["reasoningTokens"] = %a.reasoningTokens
+  # Cost rides the SAME frame as the token counters it is derived from
+  # (issue #82): a driver that already reads usage must not need a second
+  # subscription to learn what the turn cost. `usd` is null when unpriced —
+  # never 0, which would be indistinguishable from a free model.
+  if a.usageRounds > 0:
+    result["cost"] = costJson(a.cost, a.costModel)
 
 proc newPersister*(ct: CoreTools): Persister =
   ## Create a conversation header in the store and a persister for it.
@@ -498,6 +524,16 @@ proc providerMessage(v: JsonNode): JsonNode =
   if hasAttachments(v):
     result["attachments"] = v{"attachments"}
     result["attachText"] = v{"attachText"}
+
+proc recoverCost(v: JsonNode, costMicroUsd: var int,
+                 costUnpriced: var bool) =
+  ## Recover the cumulative spend on resume (issue #82): the same class of
+  ## state as promptTokens/contextUsed, so a restarted runner continues the
+  ## conversation's ledger instead of restarting it at zero.
+  if v{"costMicroUsd"} != nil and v{"costMicroUsd"}.kind == JInt:
+    costMicroUsd = v{"costMicroUsd"}.getInt(0)
+  if v{"costUnpriced"} != nil:
+    costUnpriced = v{"costUnpriced"}.getBool(false)
 
 proc recoverUsage(v: JsonNode, promptTokens: var int,
                   contextUsed: var int, ctxSize: var int) =
@@ -680,7 +716,14 @@ proc persistConversationRuntime(p: Persister, providerOverride, modelOverride, p
     "contextUsed": p.contextUsed,
     "promptTokens": p.promptTokens,
     "cachePrompt": p.cachePrompt,
-    "cacheRead": p.cacheRead
+    "cacheRead": p.cacheRead,
+    # Cumulative spend (issue #82), in MICRO-dollars: a float would drift over a
+    # long conversation and a reader that re-derives it from tokens would
+    # disagree with the turn frames. `costUnpriced` is sticky — once any
+    # response in this conversation had no catalog price, the total is unknown
+    # and must not be presented as a number.
+    "costMicroUsd": p.costMicroUsd,
+    "costUnpriced": p.costUnpriced
   }
   if p.cachePrompt > 0:
     fields["cacheHitRate"] = %round(float(p.cacheRead) * 100.0 /
@@ -849,6 +892,22 @@ const
   pruneHead = 4096        ## chars kept from the head
   pruneTail = 1024        ## chars kept from the tail
   thinkingTombstonePrefix = "[thinking omitted — "  ## reasoning stub marker
+
+proc modelPrice*(ct: CoreTools, model: string): ModelPrice =
+  ## The catalog price for one model (issue #82), or UNPRICED when the catalog
+  ## has none.
+  ##
+  ## Read from the `llm_resolve` answer `resolveTurnConfig` already stored, and
+  ## memoized: the per-response path runs on every round, so it must be a table
+  ## lookup rather than a bus round trip. A model with no entry stays UNPRICED —
+  ## an unavailable catalog is not a free model, and `$0.00` would say it was.
+  if model.len == 0 or ct.priceBook == nil:
+    return ModelPrice(priced: false, source: "")
+  let hit = ct.priceBook.parsed.getOrDefault(model)
+  if hit.seen: return hit.price
+  let price = parsePrice(ct.priceBook.raw.getOrDefault(model), "catalog")
+  ct.priceBook.parsed[model] = (seen: true, price: price)
+  price
 
 proc attemptCompaction*(ct: CoreTools, p: var Persister,
                         messages: var seq[JsonNode],
@@ -1995,6 +2054,16 @@ proc resolveTurnConfig(ct: CoreTools, p: var Persister,
     resolveArgs["model"] = %modelOverride
   let resolved = ct.dispatchToolCall("llm_resolve", resolveArgs, 10_000)
   let selectedModel = resolved{"model"}.getStr(modelOverride)
+  # The catalog price for the model that resolved (issue #82). Cached raw and
+  # parsed lazily by modelPrice; ABSENT means the catalog has no price, which
+  # the wire reports as unpriced rather than as free.
+  if selectedModel.len > 0 and resolved{"cost"} != nil and
+      resolved{"cost"}.kind == JObject:
+    # Mutated THROUGH the ref: `ct` is a by-value copy here (CoreTools is an
+    # object), so only the shared ref payload can carry state forward. The book
+    # itself is constructed once, beside memoryStream in session.nim.
+    if ct.priceBook != nil:
+      ct.priceBook.raw[selectedModel] = resolved{"cost"}
   let resolvedContext = resolved{"context"}.getInt(0)
   if resolvedContext > 0 and resolvedContext != p.ctxSize:
     p.ctxSize = resolvedContext
@@ -3727,6 +3796,7 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
               thinkingEffort = "", turnContent = "", workspace = "",
               maxRounds = 0, maxCalls = 0, maxTokens = 0,
               limitRounds = 0, limitTokens = 0, limitSeconds = 0,
+              limitCostMicros = 0,
               allowlist: seq[string] = @[],
               turnError: var string): string =
   ## One user turn: chat → dispatch tool calls → append results.
@@ -4031,9 +4101,11 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
   # unanswered or unreachable resolves to the same turn end the limit would have
   # caused anyway (fail closed; see docs/WIRE.md "Conversation controls").
   let turnStarted = epochTime()
+  p.costMicrosAtTurnStart = p.costMicroUsd
   var softRounds = limitRounds
   var softTokens = limitTokens
   var softSeconds = limitSeconds
+  var softCostMicros = limitCostMicros
   var humanContinues = 0
     ## How often the human extended a limit this turn (diagnostics only).
 
@@ -4048,6 +4120,9 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
     of "rounds": softRounds += max(limitRounds, 1)
     of "tokens": softTokens += max(limitTokens, 1)
     of "seconds": softSeconds += max(limitSeconds, 1)
+    # A granted cost extension adds one more budget's worth rather than a fixed
+    # step: "continue" on a $0.50 limit should buy another $0.50, not $0.01.
+    of "costUsd": softCostMicros += max(limitCostMicros, 1)
     else: discard
     echo "core: turn " & dimension & " limit continued by the human (" &
          detail & ")"
@@ -4142,6 +4217,19 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
       if limitExhausted("tokens", detail):
         let msg = limitMessage("tokens", detail)
         endTurnOnLimit(p, turnError, "tokens", detail, msg)
+        return ""
+    # Spend (issue #82): checked BEFORE the next round, like the other soft
+    # limits — the point is to stop SPENDING, so spending another round first
+    # would defeat it. An unpriced model can never trip it (there is no number
+    # to compare), which is stated in the message rather than silently ignored.
+    if softCostMicros > 0 and p.costMicrosAtTurnStart >= 0 and
+        (p.costMicroUsd - p.costMicrosAtTurnStart) >= softCostMicros:
+      let spent = p.costMicroUsd - p.costMicrosAtTurnStart
+      let detail = "$" & usdString(spent, 4) & " (limit $" &
+                   usdString(softCostMicros, 4) & ")"
+      if limitExhausted("costUsd", detail):
+        let msg = limitMessage("costUsd", detail)
+        endTurnOnLimit(p, turnError, "costUsd", detail, msg)
         return ""
     if softSeconds > 0 and epochTime() - turnStarted >= softSeconds.float:
       let detail = $int(epochTime() - turnStarted) & "s (limit " &
@@ -4593,6 +4681,30 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
           completionDetails{"reasoning_tokens"}.getInt(0)
     if usedProvider.len > 0: turnAcct.provider = usedProvider
     if usedModel.len > 0: turnAcct.model = usedModel
+    # ---- cost of THIS response (issue #82) ----------------------------
+    # Priced from the model that actually ANSWERED (`usedModel`, which already
+    # accounts for a provider fallback), never the requested pin: a fallback to
+    # a cheaper model must be costed as what ran, or the number is a fiction.
+    #
+    # Best-effort and additive: an unreadable catalog yields an UNPRICED delta,
+    # which the wire reports as null. Cost must never fail a turn.
+    if usageObj.len > 0:
+      try:
+        let price = ct.modelPrice(usedModel)
+        let delta = costOf(price, TokenUsage(
+          promptTokens: usageObj{"prompt_tokens"}.getInt(0),
+          completionTokens: usageObj{"completion_tokens"}.getInt(0),
+          cacheReadTokens: usageObj{"prompt_tokens_details"}{"cached_tokens"}.getInt(0),
+          cacheWriteTokens: usageObj{"prompt_tokens_details"}{"cache_write_tokens"}.getInt(0)))
+        turnAcct.cost = turnAcct.cost + delta
+        # Fold into the CONVERSATION ledger too (issue #82): the turn
+        # frame reports this turn, the header carries the total, and a
+        # resume continues rather than restarts it.
+        p.costUnpriced = p.costUnpriced or delta.unpriced
+        if not delta.unpriced: p.costMicroUsd += delta.microUsd
+        if usedModel.len > 0: turnAcct.costModel = usedModel
+      except CatchableError:
+        discard
     # token accounting for the context check on the next round
     if usageObj{"prompt_tokens"} != nil:
       p.promptTokens = usageObj{"prompt_tokens"}.getInt(0)
@@ -5792,6 +5904,12 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
       entry.limitRounds = storedLimits{"rounds"}.getInt(0)
       entry.limitTokens = storedLimits{"tokens"}.getInt(0)
       entry.limitSeconds = storedLimits{"seconds"}.getInt(0)
+      # Stored as a float (USD) and converted once, so the comparison against
+      # the micro-dollar ledger stays integral.
+      if storedLimits{"costUsd"} != nil and
+          storedLimits{"costUsd"}.kind in {JInt, JFloat}:
+        entry.limitCostMicros =
+          int(round(storedLimits{"costUsd"}.getFloat(0) * 1_000_000.0))
     # --- unattended task policy (docs/FLEET.md §5, slice F2) ----------------
     # An opted-in call carries `task: {profile, tools, roots?, maxRounds,
     # maxCalls, maxTokens, workspace?}`: the requesting human's grant. The
@@ -6190,6 +6308,12 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
       promptTokens: pt, contextUsed: used, ctxSize: cs,
       cachePrompt: header{"cachePrompt"}.getInt(0),
       cacheRead: header{"cacheRead"}.getInt(0),
+      # Cumulative spend survives a restart the same way the cache counters do
+      # (issue #82). Recovered from the HEADER, not re-derived from messages: a
+      # re-derivation would disagree with the per-turn frames whenever a model
+      # had no price at the time.
+      costMicroUsd: header{"costMicroUsd"}.getInt(0),
+      costUnpriced: header{"costUnpriced"}.getBool(false),
       compactFailures: compactFailures,
       compactReason: compactReason,
       generation: (if projection != nil:
@@ -6575,17 +6699,32 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
     if raw.kind != JObject:
       return %*{"error": "limits must be an object of rounds/tokens/seconds"}
     for key, fieldValue in raw:
-      if key notin ["rounds", "tokens", "seconds"]:
+      if key notin ["rounds", "tokens", "seconds", "costUsd"]:
         return %*{"error": "unknown limit " & key &
-                            " (rounds, tokens, seconds)"}
-      if fieldValue.kind != JNull and fieldValue.kind != JInt:
+                            " (rounds, tokens, seconds, costUsd)"}
+      # costUsd is money: a float in USD (0.25), unlike the integer counts.
+      if key == "costUsd":
+        if fieldValue.kind notin {JNull, JInt, JFloat}:
+          return %*{"error": "limit costUsd must be a positive number (USD)"}
+      elif fieldValue.kind != JNull and fieldValue.kind != JInt:
         return %*{"error": "limit " & key & " must be a positive integer"}
     var limitRounds = 0
     var limitTokens = 0
     var limitSeconds = 0
-    for dimension in ["rounds", "tokens", "seconds"]:
+    var limitCostMicros = 0
+    for dimension in ["rounds", "tokens", "seconds", "costUsd"]:
       let wanted = raw{dimension}
       if wanted == nil or wanted.kind == JNull: continue
+      if dimension == "costUsd":
+        # Stored in micro-dollars so the comparison against the ledger is an
+        # integer one: a float budget against a float ledger is how a limit
+        # either fires early or never.
+        let usdValue = wanted.getFloat(0)
+        let micros = int(round(usdValue * 1_000_000.0))
+        if micros < 1 or micros > 100_000_000:
+          return %*{"error": "limit costUsd must be between 0.000001 and 100"}
+        limitCostMicros = micros
+        continue
       let value = wanted.getInt(0)
       # Bounds keep a typo (/limit seconds=100000000) from parking a turn for
       # weeks; the ceiling is generous, not protective.
@@ -6603,9 +6742,12 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
     entry.limitRounds = limitRounds
     entry.limitTokens = limitTokens
     entry.limitSeconds = limitSeconds
+    entry.limitCostMicros = limitCostMicros
     ct.updateConversationHeader(sessionId,
       %*{"limits": %*{"rounds": limitRounds, "tokens": limitTokens,
-                      "seconds": limitSeconds}})
+                      "seconds": limitSeconds,
+                      "costUsd": (if limitCostMicros > 0:
+                                    %usd(limitCostMicros) else: newJNull())}})
   if hasTitle:
     var title = args{"title"}.getStr("").strip()
     if title.len > 0:
@@ -6868,7 +7010,10 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
                     else: "shared"),
       "grantedRoots": entry.grantedRoots,
       "limits": %*{"rounds": entry.limitRounds, "tokens": entry.limitTokens,
-                     "seconds": entry.limitSeconds},
+                     "seconds": entry.limitSeconds,
+                     "costUsd": (if entry.limitCostMicros > 0:
+                                   %usd(entry.limitCostMicros)
+                                 else: newJNull())},
       "cwd": entry.workspace,
       # Whether that cwd is a decision or the harness-root default: a client
       # can say so beside the workspace row (and know that `session {cwd}` will
@@ -7136,6 +7281,7 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
                     entry.thinkingEffort, turnContent, entry.workspace,
                     entry.maxRounds, entry.maxCalls, entry.maxTokens,
                     entry.limitRounds, entry.limitTokens, entry.limitSeconds,
+                    entry.limitCostMicros,
                     entry.allowlist, turnError)
   except TranscriptWriteError as e:
     turnError = e.msg

@@ -822,6 +822,11 @@ test-sandbox: build var/bin/test_t_sandbox var/bin/niffler-sandbox
 	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" NIF_SANDBOX_ALLOW_DEGRADED=1 ./var/bin/test_t_sandbox
 # Filesystem-tool confinement (issue #91 item 3): the pure reach-gate decision
 # plus the real edit/grep components refusing what the policy excludes.
+# Per-turn cost accounting and the soft spend budget (issue #82): the catalog
+# prices every model already carried, and nothing read them.
+test-cost: build var/bin/test_t_costmeter_unit var/bin/test_t_cost var/bin/fixture-mock-llm var/bin/models
+	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_costmeter_unit
+	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_cost
 # Host-adjudicated completion claims (issue #151): a subagent's citations are
 # checked against the receipts the host kept, and unverifiable ones are
 # DOWNGRADED (never a status change) with false_completions counted.

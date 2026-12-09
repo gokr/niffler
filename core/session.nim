@@ -52,6 +52,7 @@ proc main() =
                      mapStream: new(MapStream),
                      diagStream: new(DiagStream),
                      memoryStream: new(MemoryStream),
+                     priceBook: new(PriceBook),
                      activeTurn: new(ActiveTurn),
                      lockState: new(LockState),
                      sessionAllowlist: new(seq[string]))

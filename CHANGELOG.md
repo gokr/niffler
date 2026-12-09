@@ -12,6 +12,26 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `make doctor-runtime` checks shipped, installed-plugin and persisted spawn
   executables, names missing files and suggests repairs. A stopped or foreign
   harness leaves registry health unknown rather than reporting it healthy.
+- **Per-turn cost accounting and a soft spend budget** (issue #82). Every model
+  in the resolved catalog already carried `cost.input`/`cost.output`/
+  `cost.cache_read` and nothing read them, so a user watching a long autonomous
+  run could see rounds and tokens but not whether a turn cost $0.02 or $2 — and
+  had no way to stop a runaway loop on spend. Each response is now costed
+  against the price of **the model that actually answered** (a provider fallback
+  is costed as what ran), with cache reads billed at `cache_read` rather than
+  `input` (a cached prompt token is a different product, and billing it as input
+  overstates a cache-friendly harness by the whole point of prompt caching). The
+  turn's cost rides the **same frame as the token counters it derives from**,
+  and the cumulative total persists in the conversation header as exact
+  micro-dollars — a float ledger drifts over a long conversation and then
+  disagrees with the per-turn frames. An unpriced model reports `usd: null`
+  plus a reason and a **sticky** unpriced flag on the conversation, never
+  `$0.00`, which would be indistinguishable from a genuinely free model; the
+  total is then unknown rather than wrong. `session_info` exposes it to `cli`,
+  the SPA and `niffler-tui`, and `/limit {costUsd: N}` adds a per-turn soft
+  budget beside rounds/tokens/seconds using the existing approval transport.
+  Cost is append-only history plus header runtime state — never a contributor to
+  the frozen request prefix.
 
 - **A subagent's completion claim is now checked against what the host actually
   observed** (issue #151). A child settled with prose and nothing verified it:

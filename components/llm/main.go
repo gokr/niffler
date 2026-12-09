@@ -117,6 +117,11 @@ type resolvedConfig struct {
 	Vision       bool
 	VisionSource string
 	StripPrefix  bool
+	// Cost is the catalog price block for THIS model (USD per 1M tokens); nil
+	// or Priced false means the catalog has no price — reported as unpriced,
+	// never as zero (issue #82).
+	Cost   map[string]float64
+	Priced bool
 }
 
 // resolveContextWindow returns the effective context size and its provenance:
@@ -168,6 +173,12 @@ type modelTraits struct {
 	OutputSource string
 	Vision       bool
 	VisionSource string
+	// Cost is the catalog's price block (models.dev shape, USD per 1M tokens).
+	// Read from the SAME models_get response as output/vision, so pricing costs
+	// no extra round trip — and Carried separately from Priced because an entry
+	// with no cost block must report UNPRICED, never $0 (issue #82).
+	Cost   map[string]float64
+	Priced bool
 }
 
 // resolveModelTraits resolves the model's max output tokens and its vision
@@ -202,10 +213,26 @@ func resolveModelTraits(ctx context.Context, c *sdk.Component, catalogProvider, 
 			Modalities struct {
 				Input []string `json:"input"`
 			} `json:"modalities"`
+			Cost *struct {
+				Input     *float64 `json:"input"`
+				Output    *float64 `json:"output"`
+				CacheRead *float64 `json:"cache_read"`
+			} `json:"cost"`
 		} `json:"model"`
 	}
 	if json.Unmarshal(raw, &descriptor) != nil {
 		return result
+	}
+	// Pointers on both fields: `{"input": 0}` is a FREE model and must be
+	// priced as zero, while a missing block is UNPRICED. A float64 alone cannot
+	// tell those apart, and conflating them is the exact silent-$0 this issue
+	// exists to prevent.
+	if cst := descriptor.Model.Cost; cst != nil && cst.Input != nil && cst.Output != nil {
+		result.Cost = map[string]float64{"input": *cst.Input, "output": *cst.Output}
+		if cst.CacheRead != nil {
+			result.Cost["cache_read"] = *cst.CacheRead
+		}
+		result.Priced = true
 	}
 	if descriptor.Model.Limit.Output > 0 {
 		result.Output = descriptor.Model.Limit.Output
@@ -264,6 +291,7 @@ func resolveRuntimeConfig(ctx context.Context, c *sdk.Component, providerOverrid
 		OutputSource: traits.OutputSource,
 		Vision:       traits.Vision, VisionSource: traits.VisionSource,
 		StripPrefix: p.StripPrefix,
+		Cost:        traits.Cost, Priced: traits.Priced,
 	}, nil
 }
 
@@ -2062,6 +2090,11 @@ func resolveHandler(c *sdk.Component, raw json.RawMessage) (any, error) {
 		// resolution is where a caller learns what is configured, without
 		// paying for a failing embed call to find out. Empty = no embeddings.
 		"embedModel": resolved.Provider.EmbedModel,
+	}
+	// The catalog price, for the runner's cost meter (issue #82). Absent when
+	// unpriced — a client must read absence as "unknown", not as free.
+	if resolved.Priced {
+		resp["cost"] = resolved.Cost
 	}
 	// A fallback window is a guess, and the context guard measures against it:
 	// the common cause is a drifted pin — a model chosen under one provider
