@@ -6,6 +6,20 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-11
+
+Niffler 0.7.0 makes autonomous work easier to trust and easier to steer. A
+subagent's completion claim is checked against the host's durable receipts, a
+conversation can carry a durable objective that compaction cites instead of
+paraphrasing, and a crash in the middle of a tool call leaves evidence of what
+may already have happened. The conversation's sandbox policy now reaches the
+file tools as well as the shell.
+
+Alongside that, live conversation controls work while a turn is running,
+every model response can be priced from the catalog with an optional
+per-turn spend ceiling, and a settlement notice is retired only after its
+transcript append commits.
+
 ### Changed
 
 - **Conversation controls no longer need a stopped turn.** Model, provider,

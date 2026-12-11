@@ -29,7 +29,7 @@
       "hero.h1": "Simple and fast harness.<br><em>Batteries included.</em>",
       "hero.lede1": "Niffler is built from small Unix-style processes — every capability is a component on one NATS wire — so the agent can write, compile and spawn <strong>its own tools mid-conversation</strong>.",
       "hero.lede2": "As cheap to drive as the leanest coding agents — and sub-agents, background jobs, a permission gate, MCP and LSP come in the box.",
-      "hero.release": "Settings domains, recoverable workspaces, no wasted turns",
+      "hero.release": "Verified subagents, durable goals, mid-turn controls",
       "hero.shotCap": "niffler-tui — one client of a shared, local instance. Cache hit rate reported on every turn.",
 
       "fast.kicker": "Fast &amp; cache-effective",
@@ -199,7 +199,7 @@
       "hero.h1": "简单快速的框架。<br><em>功能一应俱全。</em>",
       "hero.lede1": "Niffler 由一个个小型 Unix 风格进程构成——每项能力都是挂在同一条 NATS 总线上的组件——因此智能体可以在<strong>对话中途编写、编译并启动自己的新工具</strong>。",
       "hero.lede2": "像最精简的编码代理一样便宜好用——而子代理、后台作业、权限门、MCP 与 LSP 都随盒提供。",
-      "hero.release": "声明式设置域、可恢复工作区、不浪费回合",
+      "hero.release": "经核验的子代理、持久目标、回合中控制",
       "hero.shotCap": "niffler-tui——共享本地实例的其中一个客户端。每一轮都会显示缓存命中率。",
 
       "fast.kicker": "快速且节省缓存",
@@ -369,7 +369,7 @@
       "hero.h1": "簡單快速的框架。<br><em>功能一應俱全。</em>",
       "hero.lede1": "Niffler 由一個個小型 Unix 風格行程組成——每項能力都是掛在同一條 NATS 匯流排上的元件——因此代理可以在<strong>對話中途編寫、編譯並啟動自己的新工具</strong>。",
       "hero.lede2": "像最精簡的編碼代理一樣便宜好用——而子代理、背景作業、權限門、MCP 與 LSP 都隨盒提供。",
-      "hero.release": "宣告式設定域、可復原工作區、不浪費回合",
+      "hero.release": "經驗證的子代理、持久目標、回合中控制",
       "hero.shotCap": "niffler-tui——共享本機實例的其中一個用戶端。每一輪都會顯示快取命中率。",
 
       "fast.kicker": "快速且節省快取",
