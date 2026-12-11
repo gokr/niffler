@@ -185,7 +185,8 @@ proc main() =
         wakeMsgs[0]{"notice"}{"kind"}.getStr("") == "wake", $wakeMsgs)
   let wokeNotice = notices(wakeParent)
   check("the settled notice was delivered", wokeNotice.len == 1 and
-        wokeNotice[0]{"deliveredAt"} != nil, $wokeNotice)
+        wokeNotice[0]{"deliveredAt"} != nil and
+        wokeNotice[0]{"ackedAt"} != nil, $wokeNotice)
   # The wake turn ran after the notice landed: the transcript's last
   # assistant message follows the notice and came from the stub's wake stage.
   var wakeReply = ""
@@ -227,7 +228,7 @@ proc main() =
   let delivered = block:
     var n = 0
     for v in notices(budgetParent):
-      if v{"deliveredAt"} != nil: inc n
+      if v{"ackedAt"} != nil: inc n
     n
   check("exactly two notices were delivered by wakes", delivered == 2,
         $delivered)
@@ -263,7 +264,7 @@ proc main() =
   let afterReal = block:
     var n = 0
     for v in notices(budgetParent):
-      if v{"deliveredAt"} != nil: inc n
+      if v{"ackedAt"} != nil: inc n
     n
   check("the next real turn delivered the notice the wake left behind",
         afterReal == 3, $afterReal)
@@ -318,6 +319,14 @@ proc main() =
   check("the notice folded between the two rounds",
         holdSeq == @["user", "hold-first", "notice", "notice-parent-done"],
         $holdSeq)
+  # The steer publish is an attempt, not a delivery: the notice is retired
+  # only by the ack the drain sends AFTER the append committed.
+  let holdRecords = call(nc, "store", "list",
+                         %*{"kind": "agentnotice", "idPrefix": holdParent & ":"},
+                         10_000)
+  check("the mid-turn notice is acknowledged after its append",
+        holdRecords{"items"} != nil and holdRecords{"items"}.len == 1 and
+        holdRecords{"items"}[0]{"value"}{"ackedAt"} != nil, $holdRecords)
 
   # Processes use the same bounded wake lane, including a retired runner.
   let processBin = repoRoot / "var" / "bin" / "processes"

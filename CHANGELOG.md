@@ -6,6 +6,38 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Conversation controls no longer need a stopped turn.** Model, provider,
+  thinking effort, approvals, limits, roots and the title used to answer
+  `busy` mid-turn, so switching model or granting a root meant stopping the
+  work. Core now serves exactly those calls from the runner's mid-turn pump
+  (one implementation, `applyLiveControls`, shared with the normal path and
+  written against the conversation header), reporting
+  `appliesTo: "next-turn"` because a running turn keeps the settings it
+  started with; a granted root applies from the next tool call, which the
+  write fence already recomputes per dispatch. Real turns, `invoke`,
+  `compact`, `export`, `cwd`, `isolation` and `sandbox` still refuse with
+  `busy`. The live controls are now re-read from the store at the end of a
+  turn, so a control applied while the turn was running cannot be undone by
+  the turn's writeback. See docs/research/CONTROL-MIDTURN.md.
+
+### Fixed
+
+- **A settlement notice can no longer be lost by a publish the runner never
+  folded.** The `agent` component marked a notice delivered when it published
+  to the parent's steer channel, and the pull drain marked it delivered when it
+  *read* it — both before the transcript append. A runner that died, or a turn
+  cut off between publish and append, left the notice retired and absent from
+  history. Both lanes now only read the durable record and carry its
+  `noticeId`; the runner folds each settlement at most once (deduplicated
+  against the projection and canonical history) and sends
+  `agent_notices {ack}` only after the append committed, so `ackedAt` is the
+  delivery truth. `agent_notices` is a pure read (`peek` is a compatibility
+  no-op). Contracts: `tests/t_agentnotice.nim` (section 4b pins the exact
+  published-but-unfolded state) and `tests/t_agentwake.nim` (the mid-turn lane
+  acks only after its append).
+
 ### Added
 
 - `make doctor-build` checks build prerequisites without compiling anything.
@@ -145,6 +177,14 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The manual and WIRE now record the `doctor` tool's declared 240 s transport
+  budget.** The self-test fan-out is sequential with a per-component timeout, so
+  a quick pass can legitimately exceed the 10 s control-plane norm and a deep
+  pass (where `lsp` boots every configured language server) runs for minutes.
+  `doctor` declares `x-harness.timeoutMs: 240000`, published as
+  `toolTimeouts.doctor`, so a client awaiting the call directly waits for the
+  pass instead of applying the control-plane norm and reporting a false
+  `context deadline exceeded`.
 - **The manual and the bundled `niffler-harness` skill now point at the
   installed plugin clone, not a development checkout.** `var/plugins/<pkg>@<ref>`
   is a real git clone and the source its `var/bin/` binary was built from, so it
@@ -218,6 +258,25 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   teardown is ~0.65 s, but nats-server's shutdown drain stretches from ~0.2 s
   idle to ~6 s under load, so a 5 s bound failed a core that had stopped
   correctly. The bound is now 15 s and still fails if the bus never stops.
+- **`doctor` declares the transport budget its self-test fan-out needs.** The
+  fan-out is sequential (core serves one call at a time) with a 10 s
+  per-component cap (120 s with `deep`), so a quick pass can exceed the 10 s
+  control-plane norm a client applies when it awaits the call directly.
+  Doctor declared no `x-harness.timeoutMs`, so `/doctor` reported
+  "core.doctor: context deadline exceeded" while core was still collecting
+  self tests. It now declares 240 s, published as `toolTimeouts.doctor`; the
+  per-component bounds are unchanged.
+- **A cancelled turn no longer hides the rest of a transcript from forks.**
+  A turn whose calls were all cancelled ends without the closing
+  assistant-without-tool_calls record, so the block it opened never closes and
+  the next turn hit a boundary reset that pointed at a user record the scan had
+  already passed — skipping that turn's opening user message and every record
+  after it. One such turn made the remainder of a conversation unforkable
+  (`agent_fork` refused with "nothing to fork", and `/worktree add --fork`
+  abandoned the tree it had created). At a turn boundary with no call
+  outstanding the scan now resumes at the last user record seen since the
+  block opened, keeping every earlier block's span; with a call still
+  outstanding the reset is unchanged.
 
 ### Removed
 

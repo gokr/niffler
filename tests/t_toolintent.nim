@@ -191,8 +191,16 @@ proc main() =
   # The repaired message is a PROJECTION node, not canonical history (WIRE.md
   # "Tool-call pairing"), so it is asserted through the ledger the repair wrote
   # — which is the durable, reviewable record of what was told to the model.
-  let ledger = call(nc, "store", "get",
-    %*{"kind": "toolpairrepair", "id": crashed}){"value"}
+  let ledgerReply = call(nc, "store", "get",
+    %*{"kind": "toolpairrepair", "id": crashed})
+  # A store read that failed under pool load answers an error object, so
+  # `{"value"}` is nil — and `$nil` SIGSEGVs in std/json, which turned a
+  # readable failure into a crash (exit 139) with no check named. Keep the
+  # reply for the message instead of indexing into nothing.
+  let ledger = if ledgerReply{"value"} == nil: newJObject()
+               else: ledgerReply{"value"}
+  if ledgerReply{"value"} == nil:
+    check("the repair ledger is readable", false, $ledgerReply)
   var dispatched = false
   var replayEntry = ""
   if ledger != nil and ledger{"repaired"} != nil:
@@ -211,8 +219,10 @@ proc main() =
   let again = call(nc, "core", "session",
     %*{"sessionId": crashed, "content": "third"}, 240_000)
   check("a later turn still runs", again{"error"}.getStr("").len == 0, $again)
-  let ledger2 = call(nc, "store", "get",
-    %*{"kind": "toolpairrepair", "id": crashed}){"value"}
+  let ledger2Reply = call(nc, "store", "get",
+    %*{"kind": "toolpairrepair", "id": crashed})
+  let ledger2 = if ledger2Reply{"value"} == nil: newJObject()
+                else: ledger2Reply{"value"}
   check("the ledger does not grow on the next load",
         ledger2{"count"}.getInt(0) == ledger{"count"}.getInt(0), $ledger2)
 

@@ -1577,6 +1577,16 @@ separate replaceable component — [COMPACTION.md](COMPACTION.md)):
   Both fields are absent when nothing determined it, and absence is never read
   as "text-only".
 
+- **Controls work while a turn is running.** Model, provider, thinking
+  effort, approvals, limits, roots and the title are applied immediately even
+  mid-turn and report `appliesTo: "next-turn"` — the running turn keeps the
+  settings it started with, so you no longer have to stop a turn to switch
+  model or grant a root. A granted root is the one that can take effect inside
+  the running turn, from its next tool call. `cwd`, `isolation`, `sandbox`,
+  compaction and a new prompt still wait for the turn to finish, and a bare
+  status read is still refused mid-turn (docs/WIRE.md "Controls while a turn is
+  running").
+
 - `session {roots: {add?: [path], remove?: [path]}}` is how the **human**
   widens a conversation's workspace set — the fix for `[E_WRITE_OUTSIDE] … is
   outside this conversation's workspace` when the work belongs in a sibling
@@ -5230,7 +5240,7 @@ guide with nudge phrasing and worked examples:
 | `agent_steer {session_id, message}` | Inject a message into a running background job's turn (drained between LLM rounds). |
 | `agent_ask {session, question, timeoutMs?}` | Ask a child a question and get its answer. An idle child answers directly — this is an ordinary continuation (`timeoutMs` bounds the wait, default 300 s) — while a **mid-turn** child cannot start a second turn, so the question is queued as parent mail and arrives with its next continuation (the result says `queued: true`, `deliveredVia: "next-turn"`). The same lineage authorization as `agent_run` applies: unknown, foreign and closed children refuse. Approval-gated. |
 | `agent_list {scope?}` | The caller's subagent roster, derived from the durable lineage: one row per child with its `sessionId`, `jobId`, `task`, and a residency-based `status` — `running` (working now), `idle` (resident between turns), `ready` (storage only; **resumable, not finished**). `scope: "descendants"` walks the whole tree below you, while the default `children` is the depth-1 view; real nesting exists once `NIF_AGENT_MAX_DEPTH` is raised above 1. You are told when a child settles, so this is for orientation, not polling. |
-| `agent_notices {session?, peek?}` | Drain this conversation's pending subagent **settlement notices** — one entry per background child that finished, was stopped, or failed. Notices are delivered automatically (see below); this is for notices that arrived while the conversation was idle, and `peek` looks without consuming. |
+| `agent_notices {session?, peek?, ack?}` | List this conversation's pending subagent **settlement notices** — one entry per background child that finished, was stopped, or failed, each carrying its `noticeId`. Reading never consumes: `ack: <noticeId>` retires one notice, and the turn drain sends that ack itself only after the transcript append committed (a publish the runner never folded therefore cannot lose a notice). `peek` is accepted for compatibility. |
 
 ### Settlement notices
 
@@ -5265,6 +5275,13 @@ and it is a *pointer*, not the reply:
   settlement into a failure — and a prose-only or advisory child carries no
   check (see
   [WIRE.md](WIRE.md#completion-claims-toolreceipt-false_completions)).
+
+A publish is an attempt, not a delivery: both lanes only read the durable
+record, and it is retired by an ack the runner sends **after** the append
+committed (`ackedAt`). A turn cut off between the publish and the append, or a
+mid-turn publish the runner never folded, leaves the notice pending — the
+parent's next turn folds it, exactly once (deduplicated against the
+transcript, including history compaction removed from the projection).
 
 Notices are best-effort: an unreachable store or agent component costs a
 notice, never a turn.

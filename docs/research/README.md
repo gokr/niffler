@@ -11,6 +11,8 @@ checkouts, their pinned commits and which note read each one are indexed in
 
 | Document | What it is |
 |---|---|
+| [STEAL-WAVE-3.md](STEAL-WAVE-3.md) | Nov 21–Dec 5 harness shelf scan, with emphasis on DeepSeek Harness, Pi and OpenCode: notice delivery, background Fabric, provider probes, and client settlement UI |
+| [CONTROL-MIDTURN.md](CONTROL-MIDTURN.md) | Proposal: why switching model, changing thinking effort or granting a root is refused with `busy` during a turn, which controls are safe to serve mid-turn (`roots` already promises "between tool calls"), the copy-and-writeback hazard that makes a naive fix lose the change, and the three slices |
 | [REBOOT.md](REBOOT.md) | The original design rationale (2026-08): processes instead of plugins, NATS as the single backbone, the SDK as the real product, payload/serialization and contract decisions |
 | [EXPERT.md](EXPERT.md) | Design of the `expert` advisory peer: bounded current-turn observation, the stateless LLM judge over a cache-stable knowledge prefix, and the turn-bound `svc.session.<id>.advise` surface |
 | [FABRIC.md](FABRIC.md) | Full design of the `fabric` programmable tool calling and `agent` subagents: architecture, threat model, shipped scope, tests, deferred work |
