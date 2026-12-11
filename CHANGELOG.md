@@ -206,6 +206,25 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   teardown is ~0.65 s, but nats-server's shutdown drain stretches from ~0.2 s
   idle to ~6 s under load, so a 5 s bound failed a core that had stopped
   correctly. The bound is now 15 s and still fails if the bus never stops.
+- **`doctor` declares the transport budget its self-test fan-out needs.** The
+  fan-out is sequential (core serves one call at a time) with a 10 s
+  per-component cap (120 s with `deep`), so a quick pass can exceed the 10 s
+  control-plane norm a client applies when it awaits the call directly.
+  Doctor declared no `x-harness.timeoutMs`, so `/doctor` reported
+  "core.doctor: context deadline exceeded" while core was still collecting
+  self tests. It now declares 240 s, published as `toolTimeouts.doctor`; the
+  per-component bounds are unchanged.
+- **A cancelled turn no longer hides the rest of a transcript from forks.**
+  A turn whose calls were all cancelled ends without the closing
+  assistant-without-tool_calls record, so the block it opened never closes and
+  the next turn hit a boundary reset that pointed at a user record the scan had
+  already passed — skipping that turn's opening user message and every record
+  after it. One such turn made the remainder of a conversation unforkable
+  (`agent_fork` refused with "nothing to fork", and `/worktree add --fork`
+  abandoned the tree it had created). At a turn boundary with no call
+  outstanding the scan now resumes at the last user record seen since the
+  block opened, keeping every earlier block's span; with a call still
+  outstanding the reset is unchanged.
 
 ### Removed
 
