@@ -9,7 +9,9 @@
 ## - a notice to an IDLE parent is pulled by the parent's next turn, exactly
 ##   once, and lands as a structurally marked user message (not a bare
 ##   "Steer: ..." string);
-## - agent_notices drains (and peek does not consume);
+## - READING never consumes: agent_notices lists until the caller acks, and
+##   the turn drain acks only after the append committed — so a publish the
+##   runner never folded (a lost steer, a killed turn) cannot lose a notice;
 ## - a replyless (stopped) job produces a notice with no fabricated summary;
 ## - the notice is a POINTER: replyBytes is the untruncated length and
 ##   agent_status returns the byte-identical full reply;
@@ -184,24 +186,37 @@ proc main() =
         viaStatus{"reply"}.getStr("") == fullReply and fullReply.len > 0,
         $viaStatus)
 
-  # --- 3. peek does not consume; drain marks delivered once ---------------
+  # --- 3. reading never consumes; ack retires a notice once ---------------
   let peeked = call(nc, "agent", "agent_notices",
                     %*{"session": idleParent, "peek": true}, 10_000)
   check("peek returns the pending notice without consuming",
         peeked{"count"}.getInt(0) == 1, $peeked)
+  check("the notice is reported with the id ack takes",
+        peeked{"notices"}[0]{"noticeId"}.getStr("") == noticeId, $peeked)
   let afterPeek = call(nc, "store", "get",
                        %*{"kind": "agentnotice", "id": noticeId}, 10_000)
   check("peek left the notice undelivered",
         afterPeek{"value"}{"deliveredAt"} == nil, $afterPeek)
-  let drained = call(nc, "agent", "agent_notices",
-                     %*{"session": idleParent}, 10_000)
-  check("drain returns the notice", drained{"count"}.getInt(0) == 1, $drained)
-  check("drain marks it delivered via pull",
-        drained{"notices"}[0]{"deliveredVia"}.getStr("") == "pull", $drained)
+  let reread = call(nc, "agent", "agent_notices",
+                    %*{"session": idleParent}, 10_000)
+  check("a plain read returns the notice without consuming it",
+        reread{"count"}.getInt(0) == 1, $reread)
+  let afterRead = call(nc, "store", "get",
+                       %*{"kind": "agentnotice", "id": noticeId}, 10_000)
+  check("reading left the notice pending for the turn drain",
+        afterRead{"value"}{"deliveredAt"} == nil and
+        afterRead{"value"}{"ackedAt"} == nil, $afterRead)
+  discard call(nc, "agent", "agent_notices",
+               %*{"session": idleParent, "ack": noticeId}, 10_000)
+  let afterAck = call(nc, "store", "get",
+                      %*{"kind": "agentnotice", "id": noticeId}, 10_000)
+  check("ack retires the notice and records the lane that delivered it",
+        afterAck{"value"}{"ackedAt"} != nil and
+        afterAck{"value"}{"deliveredVia"}.getStr("") == "pull", $afterAck)
   let second = call(nc, "agent", "agent_notices",
                     %*{"session": idleParent}, 10_000)
-  check("a second drain returns nothing", second{"count"}.getInt(0) == 0,
-        $second)
+  check("an acknowledged notice is not listed again",
+        second{"count"}.getInt(0) == 0, $second)
 
   # --- 4. the parent's turn pulls a pending notice, exactly once ----------
   # A notice pending while the parent is idle must be folded into its NEXT
@@ -229,9 +244,68 @@ proc main() =
   let pulledRecord = call(nc, "store", "list",
                           %*{"kind": "agentnotice",
                              "idPrefix": pullParent & ":"}, 10_000)
-  check("the pulled notice is marked delivered via the turn drain",
+  check("the fold acks the notice after the append committed",
+        pulledRecord{"items"}[0]{"value"}{"ackedAt"} != nil and
         pulledRecord{"items"}[0]{"value"}{"deliveredVia"}.getStr("") == "pull",
         $pulledRecord)
+
+  # --- 4b. a publish the runner never folded cannot lose the notice ---------
+  # The steer lane is an ATTEMPT, not a delivery: the runner may be gone, or
+  # the turn may be cut off between the publish and the append. A record that
+  # carries `deliveredAt` but no ack must therefore still be listed and folded
+  # by the parent's next turn — exactly once (the pre-fix code filtered on
+  # `deliveredAt` and quietly lost it).
+  #
+  # The state is written directly rather than produced by a real child: the
+  # window this pins (publish landed, append never did) cannot be scheduled
+  # from outside, and driving a turn plus a child to reach it would add ~25 s
+  # to a test that is already one of the two slowest in the suite. The
+  # `deliveredAt`-without-`ackedAt` shape is exactly what deliverNotice leaves
+  # behind when the runner dies after taking the publish.
+  let lostParent = "ntc-loststeer"
+  let lostJob = "job-loststeer"
+  let lostId = lostParent & ":000001"
+  discard call(nc, "store", "put",
+               %*{"kind": "conversation", "id": lostParent,
+                  "value": {"v": 1, "createdAt": epochTime(),
+                            "title": "lost steer", "systemPrompt": "stub"}},
+               10_000)
+  let wrote = call(nc, "store", "put",
+                   %*{"kind": "agentnotice", "id": lostId,
+                      "value": {"v": 1, "parent": lostParent,
+                                "jobId": lostJob, "child": "agent-loststeer",
+                                "status": "done", "replyBytes": 12,
+                                "fullReplyIn": "agent_status",
+                                "createdAt": epochTime(),
+                                "deliveredAt": epochTime(),
+                                "deliveredVia": "wake",
+                                "summary": "lost steer summary"}}, 10_000)
+  check("the published-but-unfolded state was written", wrote{"error"} == nil,
+        $wrote)
+  let seeded = call(nc, "store", "get",
+                    %*{"kind": "agentnotice", "id": lostId}, 10_000)
+  check("the settlement notice exists before the simulated loss",
+        seeded{"value"}{"parent"}.getStr("") == lostParent and
+        seeded{"value"}{"ackedAt"} == nil, $seeded)
+  let stillListed = call(nc, "agent", "agent_notices",
+                         %*{"session": lostParent}, 10_000)
+  check("a published notice the runner never folded stays listed",
+        stillListed{"count"}.getInt(0) == 1 and
+        stillListed{"notices"}[0]{"noticeId"}.getStr("") == lostId,
+        $stillListed)
+  discard call(nc, "core", "session",
+               %*{"sessionId": lostParent, "content": "turn after the loss"},
+               120_000)
+  let lostFolded = noticeMessages(lostParent)
+  var lostFolds = 0
+  for m in lostFolded:
+    if m{"notice"}{"jobId"}.getStr("") == lostJob: inc lostFolds
+  check("the next turn folds the lost-publish notice exactly once",
+        lostFolds == 1, "folded " & $lostFolds & " times")
+  let lostRecord = call(nc, "store", "get",
+                        %*{"kind": "agentnotice", "id": lostId}, 10_000)
+  check("the folded notice is acknowledged after the append",
+        lostRecord{"value"}{"ackedAt"} != nil, $lostRecord)
 
   # --- 5. a replyless (failed) job produces a notice with NO summary ------
   # A failed job has an error and no reply. The notice must report the status

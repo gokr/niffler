@@ -349,9 +349,10 @@ See [MANUAL.md](MANUAL.md) "Shipped components" (the per-component reference).
 - `agent` — subagent sessions: synchronous run, background spawn, status, wait,
   stop, steer, ask, notices, roster; durable jobs, lineage authorization,
   frozen controls, append-only continuation, settlement notices with wake and
-  pull lanes, adjudication of completion claims against durable host receipts,
-  memory-bearing forks, alignment on an activation ledger, retirement,
-  delegation-depth cap.
+  pull lanes (retired only by an ack sent after the append committed, so a
+  lost publish cannot lose a settlement), adjudication of completion claims
+  against durable host receipts, memory-bearing forks, alignment on an
+  activation ledger, retirement, delegation-depth cap.
 - `fabric` — programmable tool calling: compiled Nim guests, typed wrappers
   from pinned schemas, allowlisted `callTool`, budgets, effect-aware batching,
   program cache, artifact spill, cancellation, approval manifests by digest,

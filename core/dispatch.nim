@@ -64,6 +64,19 @@ type
     adviseStream*: AdviseStream        ## turn-bound advisory queue (runners only)
     activeTurn*: ActiveTurn            ## live turn identity (set by runTurn)
     sessionAllowlist*: ref seq[string] ## frozen per-session tool allowlist
+    liveControls*: proc(args: JsonNode): JsonNode
+      ## Runner-side hook: apply a `session` call that carries ONLY live
+      ## conversation controls (model, thinking, roots, …) while a turn is
+      ## running. Returns nil when the call is not eligible (the pump then
+      ## keeps its `busy` refusal), an {"error": …} object when the control
+      ## was refused, or the applied readback. Set by the session runner
+      ## (core/session.nim); nil in the system core, where turns do not run —
+      ## a nil hook means every mid-turn call keeps being refused.
+      ##
+      ## Why a hook: `conversation` imports `dispatch`, so the control rules
+      ## (applyLiveControls) cannot be referenced from here directly. Same
+      ## dependency rule that moved the wake-budget predicate down into
+      ## core/notices.nim (docs/research/CONTROL-MIDTURN.md).
                                        ## (empty/nil = unrestricted; set once
                                        ## by handleSessionCall, enforced at
                                        ## this gate for every dispatch)
@@ -2117,6 +2130,32 @@ proc pumpBusyCall*(ct: CoreTools) =
                 "outcome from the task record rather than assuming it"
       }).encode())
       continue
+    # Live conversation controls (docs/research/CONTROL-MIDTURN.md) are
+    # served here too, and for the same reason `stop` is: they need no live
+    # turn context. Each is read by a turn only when it STARTS (model,
+    # thinking, provider go into the request; approvals are consulted per
+    # dispatch; limits are snapshotted; a granted root feeds the workspace set
+    # the fence recomputes per dispatch), so applying one mid-turn is honest —
+    # it takes effect from the next turn on, never inside the running one.
+    # The eligibility test lives with the rules (the hook returns nil for
+    # anything that is not purely a live control, including `cwd`,
+    # `isolation`, `sandbox`, `compact`, `export`, `invoke` and real turns).
+    if ct.liveControls != nil:
+      var applied: JsonNode = nil
+      try:
+        applied = ct.liveControls(env.args)
+      except CatchableError as e:
+        ct.nc.publish(reply, errorEnvelope(env.id, "boom",
+          "cannot apply the control mid-turn: " & e.msg).encode())
+        continue
+      if applied != nil:
+        if applied{"error"} != nil:
+          ct.nc.publish(reply, errorEnvelope(env.id,
+            applied{"code"}.getStr("control"),
+            applied{"error"}.getStr("control refused")).encode())
+        else:
+          ct.nc.publish(reply, resultEnvelope(env.id, applied).encode())
+        continue
     ct.nc.publish(reply, errorEnvelope(env.id, "busy",
       "the conversation is mid-turn — retry when the turn finishes").encode())
 

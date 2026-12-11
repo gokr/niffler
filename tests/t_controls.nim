@@ -37,16 +37,19 @@ type
 proc buildMockLlm(sandbox: TestSandbox) =
   ## Replace the sandbox's llm binary with the deterministic test mock
   ## (t_expert/t_ctxcompact pattern): no provider, no network.
-  let compiler = startProcess("nim", args = [
-    "c", "--hints:off", "--warnings:off",
-    "--path:" & sandbox.repoRoot / "sdk",
-    "-o:" & sandbox.sandboxBin("llm"),
-    sandbox.repoRoot / "tests" / "mock_llm.nim"],
-    options = {poUsePath, poStdErrToStdOut})
-  if waitForExit(compiler, fixtureCompileTimeoutMs) != 0:
-    fail("mock llm failed to compile")
+  ##
+  ## Copied from the prebuilt fixture rather than compiled here. This test
+  ## builds a fresh probe (and therefore a fresh mock) several times, and
+  ## under the pool those concurrent `nim c` runs died without compiler
+  ## output — the load failure FIXTURE_BINS exists to prevent (Makefile
+  ## comment at var/bin/fixture-mock-llm). `make test-server` builds it; a
+  ## bare `make test-controls` builds it through the same dependency.
+  let prebuilt = sandbox.repoRoot / "var" / "bin" / "fixture-mock-llm"
+  if not fileExists(prebuilt):
+    fail("missing " & prebuilt & " — run `make build` first (the mock is a " &
+         "test fixture, built by FIXTURE_BINS)")
     quit(1)
-  compiler.close()
+  copyFileWithPermissions(prebuilt, sandbox.sandboxBin("llm"))
 
 proc waitComponent(nc: NatsConnection, name: string, secs = 25): bool =
   ## Wait for a component to appear in core's authoritative catalog snapshot.
@@ -639,6 +642,79 @@ proc main() =
           epochTime() - directAt < 5.0,
           directRefusal & " | " & directObserved)
 
+    # ---------------------------------------------------------------------
+    # 6b. LIVE CONTROLS are served mid-turn instead of refused
+    # (docs/research/CONTROL-MIDTURN.md): a human who wants to switch model,
+    # change thinking effort or grant a root must not have to stop the turn.
+    # Each of these is read by a turn only when it starts, so "applied now,
+    # effective next turn" is honest — and a granted root is the one that
+    # applies from the NEXT TOOL CALL, which the fence recomputes per dispatch.
+    block midTurnControls:
+      # Still inside the scripted bash sleep, so the turn is provably running.
+      let ctlInbox = "_INBOX.ctl." & newId()
+      let ctlReplies = openSub(nc, ctlInbox)
+      defer: natsSubscription_Destroy(ctlReplies)
+      publishCall(nc, "svc.core.call", ctlInbox,
+                  callEnvelope("session", %*{"sessionId": sid,
+                                             "thinking": "high"}))
+      var ctlReply: JsonNode = nil
+      let ctlDeadline = epochTime() + 8.0
+      while ctlReply == nil and epochTime() < ctlDeadline:
+        discard serviceQuestions(nc, [directed], "yes", seen)
+        let polled = pollEnv(ctlReplies, 50)
+        if polled.found: ctlReply = callerOf(polled.env)
+      check("mid-turn: a live control is answered, not refused with busy",
+            ctlReply != nil and ctlReply{"error"} == nil, $ctlReply)
+      check("mid-turn: the control reports that it applies to the next turn",
+            ctlReply != nil and
+            ctlReply{"appliesTo"}.getStr("") == "next-turn", $ctlReply)
+      # The running turn keeps the effort it started with; the header carries
+      # the new one for the next turn.
+      let header = call(nc, "store", "get",
+                        %*{"kind": "conversation", "id": sid})
+      check("mid-turn: the thinking change is persisted for the next turn",
+            header{"value"}{"thinkingEffort"}.getStr("") == "high", $header)
+
+      # A granted root is accepted mid-turn as well...
+      let grantDir = p.sandbox.root / "granted-mid-turn"
+      createDir(grantDir)
+      let rootsInbox = "_INBOX.roots." & newId()
+      let rootsReplies = openSub(nc, rootsInbox)
+      defer: natsSubscription_Destroy(rootsReplies)
+      publishCall(nc, "svc.core.call", rootsInbox,
+                  callEnvelope("session", %*{"sessionId": sid,
+                                             "roots": {"add": [grantDir]}}))
+      var rootsReply: JsonNode = nil
+      let rootsDeadline = epochTime() + 8.0
+      while rootsReply == nil and epochTime() < rootsDeadline:
+        discard serviceQuestions(nc, [directed], "yes", seen)
+        let polled = pollEnv(rootsReplies, 50)
+        if polled.found: rootsReply = callerOf(polled.env)
+      check("mid-turn: a root grant is accepted while the turn runs",
+            rootsReply != nil and rootsReply{"error"} == nil, $rootsReply)
+      let granted = call(nc, "store", "get",
+                         %*{"kind": "grantedroot", "id": sid & ":roots"})
+      check("mid-turn: the grant is durably persisted",
+            granted{"value"} != nil and
+            ($granted{"value"}).contains(grantDir), $granted)
+
+      # …and the controls that genuinely need the turn's context still refuse.
+      let escInbox = "_INBOX.esccall." & newId()
+      let escReplies = openSub(nc, escInbox)
+      defer: natsSubscription_Destroy(escReplies)
+      publishCall(nc, "svc.core.call", escInbox,
+                  callEnvelope("session", %*{"sessionId": sid,
+                                             "isolation": "shared"}))
+      var escRefusal = ""
+      let escDeadline = epochTime() + 8.0
+      while escRefusal.len == 0 and epochTime() < escDeadline:
+        discard serviceQuestions(nc, [directed], "yes", seen)
+        let polled = pollEnv(escReplies, 50)
+        if polled.found:
+          escRefusal = callerOf(polled.env){"error"}.getStr("")
+      check("mid-turn: isolation still needs the turn to finish",
+            escRefusal.contains("mid-turn — retry"), escRefusal)
+
     # The turn itself is unaffected: it finishes normally.
     var turnReply: JsonNode = nil
     let doneDeadline = epochTime() + 60.0
@@ -646,9 +722,12 @@ proc main() =
       discard serviceQuestions(nc, [directed], "yes", seen)
       let polled = pollEnv(replies, 50)
       if polled.found: turnReply = callerOf(polled.env)
+    # `$nil` would SIGSEGV inside std/json and hide which check failed, so the
+    # detail string is built from a nil-safe copy.
     check("mid-turn: the running turn still finishes",
           turnReply != nil and turnReply{"turnError"}.getStr("") == "",
-          $turnReply)
+          if turnReply == nil: "no reply" else: $turnReply)
+
 
   # -------------------------------------------------------------------------
   # 7. a session call that arrives while the turn waits for an approval is
@@ -929,7 +1008,7 @@ proc main() =
   # error — the moment it was needed. Regression for pumpBusyCall's exception.
   block stopDuringTurn:
     var p = startProbe("stopmidturn", @[("NIF_MOCK_ROUNDS", "2"),
-                                        ("NIF_MOCK_TOOLCMD", "sleep 20"),
+                                        ("NIF_MOCK_TOOLCMD", "sleep 30"),
                                         ("NIF_AUTO_APPROVE", "1")])
     defer: p.stopProbe()
     let nc = p.nc
