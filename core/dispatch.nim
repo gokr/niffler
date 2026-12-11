@@ -14,6 +14,7 @@ import ../sdk/subjects
 import ../sdk/checkout
 import ../sdk/niffler/canonicaljson
 import ../sdk/niffler/sandboxpolicy
+import ../sdk/niffler/costmeter
 import ../sdk/niffler/procutil
 import approval
 import catalog
@@ -27,6 +28,13 @@ import uireg
 import workspace
 
 type
+  PriceBook* = ref object
+    ## Per-model catalog price, as `llm_resolve` reported it (issue #82).
+    ## A model with no entry is UNPRICED, never free: an unavailable catalog
+    ## must not read as a $0.00 turn.
+    raw*: Table[string, JsonNode]
+    parsed*: Table[string, tuple[seen: bool, price: ModelPrice]]
+
   CoreTools* = object
     nc*: NatsConnection
     cat*: Catalog
@@ -57,6 +65,14 @@ type
                                        ## the lsp component publishes on
                                        ## svc.session.<id>.diag, pumpDiag drains,
                                        ## runTurn appends — see DiagStream)
+    # --- cost meter (issue #82) ------------------------------------------
+    # A ref, like memoryStream above and for the same reason: CoreTools is an
+    # object copied by value, so a plain Table would be filled in one copy and
+    # read empty from another.
+    priceBook*: PriceBook
+                         ## the catalog `cost` block per model, as
+                         ## `llm_resolve` reported it, plus its memoized parse.
+                         ## A model with no entry is UNPRICED, never free.
     memoryStream*: MemoryStream        ## durable-memory recall channel (runners only;
                                        ## components/memory publishes on
                                        ## svc.session.<id>.memory, pumpMemory
@@ -1624,6 +1640,22 @@ proc handleCoreTool*(ct: CoreTools, tool: string, args: JsonNode): JsonNode =
                 "promptTokens", "cachePrompt", "cacheRead", "cacheHitRate"]:
         if header.value{f} != nil:
           info[f] = header.value{f}
+      # Cumulative spend (issue #82): a READ path for cli/the UI/the TUI, so a
+      # client does not have to accumulate status frames to learn what a
+      # conversation has cost. `usd` is null when ANY response was unpriced —
+      # the total is then unknown, and a number would be a claim the harness
+      # cannot make.
+      if header.value{"costMicroUsd"} != nil:
+        let micros = header.value{"costMicroUsd"}.getInt(0)
+        let unpriced = header.value{"costUnpriced"}.getBool(false)
+        info["cost"] = %*{"unpriced": unpriced,
+                          "microUsd": (if unpriced: newJNull() else: %micros),
+                          "usd": (if unpriced: newJNull()
+                                  else: %usd(micros))}
+        if unpriced:
+          info["cost"]["reason"] = %("at least one response in this " &
+            "conversation used a model with no catalog price, so the total " &
+            "is unknown")
       # subagent lineage (the agent component records kind sessionmeta)
       let meta = ct.storeGetItem("sessionmeta", sessionId)
       if meta.value != nil and meta.value{"parent"} != nil:
