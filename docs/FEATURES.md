@@ -123,14 +123,23 @@ window"; [WIRE.md](WIRE.md) "Subjects", "Approvals", "Attachments".
   loses only the in-flight turn.
 - Per-conversation subjects: `.call` (turns and control), `.steer`, `.advise`,
   `.map`, `.diag`, `.tool` (nested-call proxy).
-- Turns never nest; separate conversations run concurrently; a mid-turn call is
-  refused `busy` immediately.
+- Turns never nest; separate conversations run concurrently. A second turn or
+  any call that needs the running turn is refused `busy` immediately; a
+  control-only call (`title`, `provider`, `model`, `thinking`, `approvals`,
+  `limits`, `roots`) is served mid-turn and reports `appliesTo: "next-turn"`.
 - Idle retirement and re-creation; readiness polling; mid-wait corpse reaping.
 - Session call surface: `content`, `provider`, `model`, `thinking`, `title`,
   `cwd`, `profile`, `discovery`, `tools`, `maxRounds`, `maxCalls`, `maxTokens`,
-  `approvals`, `limits`, `compact`, `export`, `wake`, `attachments`.
+  `approvals`, `limits`, `isolation`, `sandbox`, `roots`, `stop`, `invoke`,
+  `compact`, `export`, `wake`, `attachments`.
 - Frozen per-conversation controls (tool allowlist, budgets, profile) and a
   persisted conversation header carrying selection, meters and controls.
+- Per-turn cost accounting: every response priced from the model catalog (cache
+  reads at the cache-read price, the model that actually answered), a
+  cumulative integer micro-dollar ledger in the header with a sticky unpriced
+  flag, `session_info` reads, and a per-turn `costUsd` soft limit over the
+  approval channel — see
+  [WIRE.md](WIRE.md#cost-accounting-cost-limitscostusd).
 - Provider/model pins are one selection: a model-only call pins the provider it
   resolves under in the same write; explicit pins never silently fall through;
   legacy half-pins are healed on resume; subagents inherit the whole pin.
