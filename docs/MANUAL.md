@@ -1225,16 +1225,19 @@ record (store kind `approval`, id `<sessionId>:<key>` — clients write it, not
 core); for program-shaped calls the key is `<tool>:<digest>`, so a blanket
 "always approve fabric" never covers newly written source. When such a record
 matches, the gate never flashes a dialog.
-- **`/limit rounds=N tokens=N seconds=N`** — soft budgets for a turn: LLM
-rounds, cumulative tokens, and wall-clock seconds. Seconds is checked before
-every tool dispatch (one `bash` call can outlast a whole round); rounds and
-tokens are checked before the next LLM round. When one is reached the turn
-does not die:
+- **`/limit rounds=N tokens=N seconds=N costUsd=N`** — soft budgets for a
+turn: LLM rounds, cumulative tokens, wall-clock seconds, and spend in dollars.
+`costUsd` is a float (for example `0.50`) compared against the turn's
+catalog-priced spend; a model with no catalog price can never trip it because
+there is no number to compare. Seconds is checked before every tool dispatch
+(one `bash` call can outlast a whole round); rounds, tokens and spend are
+checked before the next LLM round. When one is reached the turn does not die:
 core asks you **"keep going?"** through the same approval channel (the UI
 shows a Continue/Stop prompt naming the limit), and a *yes* extends that limit
-by one more step. A *no*, no answer, or no reachable client ends the turn with
-a distinct `limit-<dimension>` record that names the limit and the command
-that raises it. `/limit clear` removes all three.
+by one more step (a cost extension adds another budget's worth). A *no*, no
+answer, or no reachable client ends the turn with a distinct
+`limit-<dimension>` record that names the limit and the command that raises
+it. `/limit clear` removes all four.
 - **`/compact`** — run the compactor *now* instead of waiting for the
 automatic pressure ladder: core asks the configured compaction component for
 a checkpoint over a permitted cut, installs it atomically, and emits the
@@ -1259,11 +1262,15 @@ stay hard — a subagent must not be able to talk its way into more budget.
 `NIF_AUTO_CONTINUE=1` answers every keep-going question with yes (headless
 automation, same spirit as `NIF_AUTO_APPROVE=1`).
 
-A session call that arrives while a turn is running is refused immediately
-with `busy` ("the conversation is mid-turn — retry when the turn finishes")
-rather than waiting: turns never nest, and a client that waits instead just
-expires its own timeout (this is what made `/export` look broken during a long
-turn).
+A session call that needs the running turn (`content`, `invoke`, `compact`,
+`export`, `cwd` and the like) and arrives while a turn is running is refused
+immediately with `busy` ("the conversation is mid-turn — retry when the turn
+finishes") rather than waiting: turns never nest, and a client that waits
+instead just expires its own timeout (this is what made `/export` look broken
+during a long turn). A control-only call carrying live controls is the
+exception: `title`, `provider`, `model`, `thinking`, `approvals`, `limits` and
+`roots` are served mid-turn and report `appliesTo: "next-turn"` (see
+[WIRE.md](WIRE.md#controls-while-a-turn-is-running)).
 
 ## Long-term memory
 
