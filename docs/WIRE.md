@@ -2430,6 +2430,62 @@ No provider billing calls, no invoice reconciliation, no automatic model
 downgrade, and no cross-conversation rollup — children keep their own meters, so
 a parent's total excludes its subagents' spend.
 
+## Conversations (`conversation_list`, cross-conversation search)
+
+Two capabilities that were adjacent-but-missing, and one guard that was removed.
+
+### `conversation_list` — discovery
+
+`context_recall {mode: "search", scope: "all"}` could find *text* but not tell you
+which conversations existed, and `session_info` needs an id you already hold — so
+"what has this repo been working on?" had no answer from inside a conversation at
+all. A human could always enumerate (`cli call list`, the tty shell's
+`sessions`); this is the same view for the model:
+
+```
+conversation_list {limit?: int (1..200, default 20), workspace?: string,
+                   after?: <id cursor>}
+→ {count, conversations: [{id, title, createdAt, model?, provider?, cwd?,
+                           messageCount?}], scope: "newest first",
+   hasMore, nextAfter?, truncated?, notice?}
+```
+
+Newest first, paged by an **id cursor** rather than an offset: ids embed the
+creation time, so "older than this id" stays correct while a concurrent
+conversation is being written — an offset would shift under the caller. A page
+that filled says `hasMore` and hands back the cursor rather than letting a caller
+believe it saw everything. `limit` is bounded 1..200, and a store page-cap hit
+reports `truncated` + a notice rather than silently returning a short list.
+
+### `scope: "all"` is now allowed from a conversation
+
+It was refused as a **disclosure decision** (#51 acceptance 4), but the boundary
+was incoherent: `session_info` already reads *any* conversation's header by id
+with no ownership check, and a conversation's title is the first line of its
+first user message (`deriveTitle`). So the disclosure the guard prevented already
+happened, more coarsely, through a different tool.
+
+What replaces the refusal is **audit**, not silence:
+
+- A cross-conversation result carries `conversations: [id, …]` — the distinct
+  conversations the hits came from, first-seen order. A reader can cite where a
+  hit came from instead of inferring it from `"*"`.
+- `scope` still defaults to `"session"`, so nothing changes unless asked.
+- The **provenance** refusal remains: a session call may not name another
+  conversation as its own (`session: "<other>"` ≠ the injected id). That is
+  about where the text came from, not about who may read it — mislabelling it
+  would corrupt the citation permanently.
+
+### Implementation note (the three lists)
+
+Core's local tools are named in **three** places: the catalog registration
+(`core/catalog.nim`), the local-dispatch list (`dispatchToolCall`), and the
+`svc.core.call` router (`pumpCoreCalls`). `conversation_list` was in the first
+two and still answered `core has no tool 'conversation_list'` — the catalog
+claimed the tool existed while the router dropped the call, and the failure reads
+exactly like a missing tool. Each site now carries a comment pointing at the
+others.
+
 ## Completion claims (`toolreceipt`, `false_completions`)
 
 A subagent settles with **prose**, and nothing checked it: `agent_run` /
