@@ -6,6 +6,29 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **A conversation can now search every conversation on the harness, and can
+  list them.** `context_recall {mode: "search", scope: "all"}` used to be
+  refused for a session call as a "disclosure decision". The boundary was
+  incoherent: `session_info` already reads *any* conversation's header by id
+  with no ownership check, and a conversation's title is the first line of its
+  first user message, so the disclosure the guard prevented already happened
+  through a different tool, more coarsely. Audit replaces the refusal — a
+  cross-conversation result names the conversations it read
+  (`conversations: [id, …]`), so a hit can be cited rather than inferred — and
+  the default stays this conversation, so nothing changes unless asked. The
+  refusal that remains is about **provenance**, not privacy: a session call may
+  not name another conversation as its own, which would mislabel where the text
+  came from. New alongside it is `conversation_list`: discovery, because search
+  can find text but could not say which conversations existed, and
+  `session_info` needs an id you already hold. A human could always enumerate
+  (`cli call list`, the tty shell's `sessions`); this is that view for the
+  model — newest first, paged by id cursor (ids embed creation time, so
+  "older than this id" stays stable while a concurrent conversation is being
+  written, where an offset would shift) and honest about a store page-cap
+  truncation.
+
 ## [0.7.0] — 2026-12-11
 
 Niffler 0.7.0 makes autonomous work easier to trust and easier to steer. A

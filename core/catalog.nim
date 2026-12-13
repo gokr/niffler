@@ -169,10 +169,24 @@ proc newCatalog*(nc: NatsConnection): Catalog =
       },
       "x-harness": {"onDemand": true}
     }))
+  coreReg.tools.add(ToolReg(name: "conversation_list", component: "core",
+    schema: %*{
+      "type": "object",
+      "description": "List this harness's conversations, newest first: id, title, when it started, the model that answered it, its message count and its workspace. Use it to DISCOVER what work has been done here before searching it — context_recall {mode: \"search\", scope: \"all\"} finds text but cannot tell you which conversations exist. Then read one with session_info, or search it with context_recall.",
+      "properties": {
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200,
+                  "description": "How many to return, newest first (default 20)"},
+        "workspace": {"type": "string",
+                      "description": "Only conversations whose workspace is this path (a repo or worktree); omit for every conversation. Matches the stored cwd, so a worktree's conversations are distinct from its primary's"},
+        "after": {"type": "string",
+                  "description": "Cursor: return conversations older than this id (from a previous reply's `nextAfter`)"}
+      },
+      "x-harness": {"onDemand": true, "effect": "read", "replay": "safe"}
+    }))
   coreReg.tools.add(ToolReg(name: "session_info", component: "core",
     schema: %*{
       "type": "object",
-      "description": "Summarize a conversation: id, title, model, thinking effort, context window and token usage, message counts by role. Without sessionId: the current conversation. With an id: that conversation (enumerate stored ones with store list, kind \"conversation\").",
+      "description": "Summarize a conversation: id, title, model, thinking effort, context window and token usage, message counts by role. Without sessionId: the current conversation. With an id: that conversation (enumerate stored ones with conversation_list).",
       "properties": {
         "sessionId": {"type": "string",
                       "description": "Conversation id (conv-*). Omit or leave empty to summarize the current session"}
