@@ -6,6 +6,17 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **The website now covers the whole 0.7.0 surface.** The release line links
+  the release notes and the paired niffler-tui 0.11.1, and the feature copy
+  names the file-tool half of the conversation sandbox, live mid-turn controls
+  with catalog-priced cost and `/limit {costUsd: N}`, best-effort dispatch
+  intents with `x-harness.replay`, durable settlement acknowledgements, and
+  per-conversation skill-load memory — in English, Simplified Chinese and
+  Traditional Chinese. The measured benchmark rows stay labelled 0.6.0,
+  because that is the version they were captured on.
+
 ## [0.7.0] — 2026-12-11
 
 Niffler 0.7.0 makes autonomous work easier to trust and easier to steer. A

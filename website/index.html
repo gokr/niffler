@@ -62,7 +62,7 @@
           <button class="copy" type="button" data-copy-target="hero-code" aria-label="Copy install command">copy</button>
         </div>
       </div>
-      <p class="release-line"><a href="https://github.com/gokr/niffler/releases/tag/v0.7.0" target="_blank" rel="noopener">v0.7.0</a><span> — <span data-i18n="hero.release">Verified subagents, durable goals, mid-turn controls</span></span></p>
+      <p class="release-line"><a href="https://github.com/gokr/niffler/releases/tag/v0.7.0" target="_blank" rel="noopener">v0.7.0</a><span> — <span data-i18n="hero.release">Verified subagents, durable goals, live cost controls</span></span><span> · </span><a href="https://github.com/gokr/niffler/blob/main/RELEASE-NOTES-v0.7.0.md" target="_blank" rel="noopener" data-i18n="hero.notes">release notes</a><span> · </span><a href="https://github.com/gokr/niffler-tui/releases/tag/v0.11.1" target="_blank" rel="noopener">niffler-tui 0.11.1</a></p>
 
       <figure class="hero-shot wide">
         <a href="img/niffler-tui.png" target="_blank" rel="noopener">
@@ -210,10 +210,11 @@
         <article>
           <h3 data-i18n="f.sub.h">Sub-agents</h3>
           <p data-i18n-html="f.sub.p">Delegate and walk away. It <em>wakes your
-            conversation</em> when it settles — and its completion claims are
-            checked against the host's own receipts (<em>corroborated</em>,
-            <em>contradicted</em> or <em>unverified</em>), with false completions
-            counted. Steer, continue or fork it later.</p>
+            conversation</em> when it settles — its completion claims are checked
+            against the host's own receipts (<em>corroborated</em>,
+            <em>contradicted</em> or <em>unverified</em>), false completions are
+            counted, and a settlement notice is acknowledged only after the
+            transcript append commits. Steer, continue or fork it later.</p>
         </article>
         <article>
           <h3 data-i18n="f.fleet.h">Fleet — remote workers</h3>
@@ -244,6 +245,24 @@
           <p data-i18n-html="f.gate.p">A tool can ask first, and sub-agents' gated calls
             route to <em>you</em>. No human reachable means denied — never
             silently allowed.</p>
+        </article>
+        <article>
+          <h3 data-i18n="f.sandbox.h">One policy for files and shell</h3>
+          <p data-i18n-html="f.sandbox.p">The conversation's sandbox policy now reaches
+            <code>read</code>, <code>edit</code>, <code>write</code>,
+            <code>grep</code> and <code>files</code>, not just <code>bash</code>:
+            separate read/write roots, read-only roots and deny patterns, decided
+            where a file is opened. <em>Cooperative enforcement</em>, not a
+            kernel boundary.</p>
+        </article>
+        <article>
+          <h3 data-i18n="f.live.h">Live controls, visible cost</h3>
+          <p data-i18n-html="f.live.p">Change model, provider, thinking, approvals,
+            limits or title while a turn runs: the reply says what applies next
+            turn, while a granted root applies from the next tool call. Every
+            response is priced from the catalog, and
+            <code>/limit {costUsd: N}</code> adds a soft spend ceiling — an
+            unpriced model is <em>unknown</em>, never $0.</p>
         </article>
         <article>
           <h3 data-i18n="f.self.h">Self-extension</h3>
@@ -315,7 +334,7 @@
       <div class="feat-group">
         <p class="feat-label" data-i18n-html="ed.lab1">Code, files &amp; the web</p>
         <ul class="features">
-          <li><strong data-i18n="ed.filetools.h">File tools</strong><span data-i18n="ed.filetools.p">batched windowed reads, locate-and-fetch select reads, exact-match edit with a guarded fallback, literal bulk replace across a file set, atomic write, persistent undo</span></li>
+          <li><strong data-i18n="ed.filetools.h">File tools</strong><span data-i18n="ed.filetools.p">batched windowed reads, locate-and-fetch select reads, exact-match edit with a guarded fallback, literal bulk replace, atomic write, persistent undo — all under the conversation's read/write roots and deny patterns</span></li>
           <li><strong data-i18n="ed.search.h">Search</strong><span data-i18n="ed.search.p">gitignore-aware grep and file finding — stateless replicas so parallel calls really run in parallel</span></li>
           <li><strong data-i18n="ed.git.h">Git</strong><span data-i18n="ed.git.p">status, diff, log, show, blame — read-only and approval-free</span></li>
           <li><strong data-i18n="ed.web.h">Web fetch</strong><span data-i18n="ed.web.p">real HTML extraction, SSRF-validated, oversized bodies spill to disk</span></li>
@@ -326,11 +345,11 @@
       <div class="feat-group">
         <p class="feat-label" data-i18n-html="ed.lab2">Conversations &amp; context</p>
         <ul class="features">
-          <li><strong data-i18n="ed.steer.h">Steering</strong><span data-i18n="ed.steer.p">course-correct mid-turn without cancelling the work in flight</span></li>
+          <li><strong data-i18n="ed.steer.h">Steering</strong><span data-i18n="ed.steer.p">change model, provider, thinking, approvals, limits or title mid-turn — the running turn keeps its settings, the next one picks them up; a granted root applies from the next tool call</span></li>
           <li><strong data-i18n="ed.recall.h">Full recall</strong><span data-i18n="ed.recall.p">trimmed or compacted-away messages stay searchable through <code>context_recall</code></span></li>
-          <li><strong data-i18n="ed.resume.h">Durable resume</strong><span data-i18n="ed.resume.p">canonical append-only history in the store — restart mid-task and continue, attachments included; a call cut off mid-dispatch is recorded as attempted, so a resumed turn knows what may already have run and whether re-issuing it is safe</span></li>
-          <li><strong data-i18n="ed.controls.h">Per-conversation controls</strong><span data-i18n="ed.controls.p">tool allowlists, budgets, workspace pin plus human-granted extra roots, provider/model/effort pins</span></li>
-          <li><strong data-i18n="ed.introspect.h">Introspection</strong><span data-i18n="ed.introspect.p"><code>/export</code> the exact provider request, <code>prompt_preview</code>, <code>context_status</code> for context health and loss attribution, per-role counts, <code>/compact</code> now — <code>--log=debug</code> logs per-model-call timing to <code>var/logs</code></span></li>
+          <li><strong data-i18n="ed.resume.h">Durable resume</strong><span data-i18n="ed.resume.p">canonical append-only history in the store — restart mid-task and continue, attachments included; a best-effort dispatch intent says whether a cut-off call may already have run, and x-harness.replay says whether repeating it is safe</span></li>
+          <li><strong data-i18n="ed.controls.h">Per-conversation controls</strong><span data-i18n="ed.controls.p">tool allowlists, round/token/time/cost budgets, workspace pin plus human-granted extra roots, provider/model/effort pins — live mid-turn, with cost in exact micro-dollars</span></li>
+          <li><strong data-i18n="ed.introspect.h">Introspection</strong><span data-i18n="ed.introspect.p"><code>/export</code> the exact provider request, <code>prompt_preview</code>, <code>context_status</code> for context health and loss attribution, <code>session_info</code> for the cumulative cost ledger, <code>/compact</code> now — <code>--log=debug</code> logs per-model-call timing to <code>var/logs</code></span></li>
           <li><strong data-i18n="ed.slash.h">Slash commands</strong><span data-i18n="ed.slash.p">built in — plus ones contributed by installed plugins and MCP servers</span></li>
         </ul>
       </div>
@@ -338,19 +357,19 @@
         <p class="feat-label" data-i18n-html="ed.lab3">Trust &amp; safety</p>
         <ul class="features">
           <li><strong data-i18n="ed.approvals.h">Approvals everywhere</strong><span data-i18n="ed.approvals.p">any gated caller, sub-agents included — routed to the human driving the turn; denied when none is reachable, with an opt-in per-conversation default for unattended instances</span></li>
-          <li><strong data-i18n="ed.limits.h">Sub-agent limits</strong><span data-i18n="ed.limits.p">hard budgets that cannot be talked around; soft limits negotiate over the approval channel</span></li>
+          <li><strong data-i18n="ed.limits.h">Sub-agent limits</strong><span data-i18n="ed.limits.p">hard budgets that cannot be talked around; soft round/token/time/cost limits negotiate over the approval channel</span></li>
           <li><strong data-i18n="ed.writes.h">Concurrent-write conflicts</strong><span data-i18n="ed.writes.p">overlapping writes refuse and name the holder; cancellation releases a confirmed-stopped writer's claim, leases bound crash recovery, and disjoint paths stay parallel — coordination, not filesystem fencing</span></li>
           <li><strong data-i18n="ed.grants.h">Remembered grants</strong><span data-i18n="ed.grants.p">per-tool “don't ask again”, digest-keyed for program-shaped calls</span></li>
           <li><strong data-i18n="ed.failclosed.h">Fail closed</strong><span data-i18n="ed.failclosed.p">timeouts deny, unknown limits refuse, a missing component degrades explicitly — never silently</span></li>
           <li><strong data-i18n="ed.leastpriv.h">Least privilege</strong><span data-i18n="ed.leastpriv.p">MCP environment allowlists and guard processes, no bus access or secrets in fabric's executor, redacted listings</span></li>
           <li><strong data-i18n="ed.hometrust.h">First-open trust</strong><span data-i18n-html="ed.hometrust.p">opening a cloned harness home runs only the core bootstrap set — <code>store</code>, <code>bash</code>, <code>builder</code>, <code>llm</code>, <code>systemprompt</code> — until <code>NIF_TRUST</code> or a recorded <code>var/home-trust</code> answer trusts it; an already-run home keeps working, and the boot log names each skipped component</span></li>
-          <li><strong data-i18n="ed.shellguard.h">Opt-in shell guard</strong><span data-i18n="ed.shellguard.p">Linux only and off by default: one bash command gets a read-only host view, private /tmp, no network and no bus — and read masks hide operator-named paths from reads and writes whether or not the guard is on. A mask is not a confidentiality boundary.</span></li>
+          <li><strong data-i18n="ed.shellguard.h">Opt-in shell guard</strong><span data-i18n="ed.shellguard.p">Linux only and off by default for the shell: one bash command gets a read-only host view, private /tmp, no network and no bus. The same conversation policy now governs the file tools too — and read masks hide operator-named paths whether or not the guard is on. A mask is not a confidentiality boundary.</span></li>
         </ul>
       </div>
       <div class="feat-group">
         <p class="feat-label" data-i18n-html="ed.lab4">Ecosystem &amp; extension</p>
         <ul class="features">
-          <li><strong data-i18n="ed.skills.h">Agent Skills</strong><span data-i18n="ed.skills.p">SKILL.md skills: list, search, install and audit — interop with the wider skills ecosystem</span></li>
+          <li><strong data-i18n="ed.skills.h">Agent Skills</strong><span data-i18n="ed.skills.p">SKILL.md skills: list, search, install and audit — interop with the wider skills ecosystem; a conversation remembers what it already loaded, so byte-identical repeats cost no second copy</span></li>
           <li><strong data-i18n="ed.plugins.h">Plugins</strong><span data-i18n="ed.plugins.p">GitHub packages cloned and built from source, approval-gated, manifest v1 or v2 recipes</span></li>
           <li><strong data-i18n="ed.sdks.h">Three SDKs</strong><span data-i18n="ed.sdks.p">Nim, Go and TypeScript around one tiny portable codec — or no SDK at all, a shell script speaks the wire</span></li>
           <li><strong data-i18n="ed.profiles.h">Tool profiles</strong><span data-i18n="ed.profiles.p">named toolset selectors resolved once per conversation, or sticky tools promoted on demand</span></li>
@@ -372,7 +391,7 @@
         terminal mid-task and nothing is lost: jobs keep running, then wake the
         conversation when they settle.</p>
       <ul class="features">
-        <li><strong>niffler-tui</strong><span data-i18n="cl.tui.p">the terminal chat client — a plugin that boots the harness on demand</span></li>
+        <li><strong>niffler-tui</strong><span data-i18n="cl.tui.p">the terminal chat client — a plugin that boots the harness on demand; 0.11.1 adds a /plugin picker, shell-command aliases, mid-turn model/thinking controls and per-tool slash timeouts</span></li>
         <li><strong>cli</strong><span data-i18n="cl.cli.p">the headless driver: call tools, install packages, run whole turns from a script or CI</span></li>
         <li><strong>console</strong><span data-i18n="cl.console.p">subscribes the bus and renders every envelope live — better than <code>nats sub</code></span></li>
         <li><strong>desktop UI</strong><span data-i18n="cl.desktop.p">an experimental spin-off package (<code>gokr/niffler-ui</code>) — same wire, its own repo</span></li>
