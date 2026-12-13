@@ -2413,7 +2413,7 @@ accumulate status frames.
 
 `/limit {costUsd: N}` (dollars, a float) is a **per-turn** soft budget, a peer of
 `rounds`/`tokens`/`seconds`: reaching it asks the human over the existing
-approval transport, and a decline ends the turn as `budget-exhausted` with a
+approval transport, and a decline ends the turn as `limit-exhausted` with a
 reason naming cost. `NIF_AUTO_CONTINUE=1` (or `NIF_AUTO_APPROVE=1`, which this
 repo's tests use) grants the extension. `/limit {}` clears it; unset changes
 nothing. An unpriced model can never trip it — there is no number to compare —
