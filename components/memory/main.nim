@@ -922,6 +922,58 @@ discard comp.tool("memory_recall", recallSchemaFinal,
 var scopesSchemaFinal = scopesSchema
 scopesSchemaFinal["x-harness"] = %*{"onDemand": true, "sessionId": true,
   "timeoutMs": 15_000, "effect": "read", "workspace": {"defaultPathFields": ["workspace"]}}
+var memoryReviewSchemaFinal = toolSchema(%*{
+    "trigger": {"type": "string",
+                "description": "What just happened: compact, trim or pressure"},
+    "workspace": {"type": "string",
+                  "description": "The conversation workspace, for scope hints"}
+  }, @[],
+  "Harness machinery: render the one-shot memory review prompt that follows a " &
+  "compaction or trim. The RUNNER appends it — never the model — so the " &
+  "component owns the wording and can answer `available: false` when a review " &
+  "is not worth a turn. The point is to close the write side of memory: " &
+  "recall is automatic, but `memory_remember` is only ever called if the model " &
+  "thinks to call it, and a checkpoint is the one moment the harness knows " &
+  "something was learned.")
+# x-harness keys are data on the schema, like every other tool here.
+memoryReviewSchemaFinal["x-harness"] = %*{"hidden": true, "runner": true,
+                                         "effect": "read", "replay": "safe"}
+
+discard comp.tool("memory_review_prompt", memoryReviewSchemaFinal,
+  proc(c: Component, args: JsonNode): JsonNode =
+    ## A bounded, one-shot request for the model to consider what it learned.
+    ##
+    ## Deliberately asks for a JUDGEMENT, not a summary: the summary already
+    ## exists (the checkpoint). What is worth persisting is the part a future
+    ## session would otherwise have to relearn — a build quirk, a command that
+    ## works, a constraint the user stated — and the model is the only thing
+    ## that can tell that from noise.
+    let trigger = args{"trigger"}.getStr("compact")
+    let workspace = args{"workspace"}.getStr("")
+    let blockText =
+      "Durable memory for this workspace (repo:" & workspace & "). The " &
+      "conversation was just " & trigger & "ed, so part of the recent work " &
+      "is no longer in front of you. This is the one moment to decide " &
+      "whether anything from it should outlive this conversation.\n\n" &
+      "Save a fact ONLY if it is all of: verified (you observed it, not " &
+      "guessed), durable (still true tomorrow), non-obvious (a future " &
+      "session would not derive it from the code in seconds), and " &
+      "actionable (it changes what someone does). Build/dependency/test " &
+      "quirks, a constraint the user stated, a command that finally worked, " &
+      "and the REASON a non-obvious decision was made all qualify. " &
+      "Opinions, TODOs, work-in-progress and this conversation's own " &
+      "narrative do not.\n\n" &
+      "Use memory_remember with a stable dotted subject (reuse an existing " &
+      "subject to CORRECT it rather than add a contradiction), evidence in " &
+      "the text, scope repo for repository facts, and a volatility: stable " &
+      "for things that rarely change, fast for anything you would " &
+      "re-verify soon. Use memory_search first if you might already have " &
+      "recorded it. Say nothing about this unless you saved something; " &
+      "doing nothing is a normal answer, not a failure."
+    okResult(%*{"available": true, "block": blockText,
+                "trigger": trigger,
+                "note": "one-shot prompt rendered by the memory component"}))
+
 discard comp.tool("memory_scopes", scopesSchemaFinal,
   proc(c: Component, args: JsonNode): JsonNode = doScopes(c, args))
 

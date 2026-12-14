@@ -8,6 +8,27 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Memory's write side is no longer left entirely to the model's
+  initiative.** Recall was automatic; `memory_remember` is only ever called if
+  the model thinks to call it, so everything downstream — search, injected
+  facts, not repeating an investigation — was bounded by a discipline nothing
+  enforced. A checkpoint is the one moment the harness knows something was
+  learned, so a bounded review prompt is now queued after a compaction or trim
+  and appended as **ordinary history** (a `role: user` message with a
+  `memoryReview` marker), never a prefix change. The memory component renders
+  it, so the deployment owns the wording and can suppress it, and the prompt
+  asks for judgement rather than a summary: it names the four tests a fact must
+  pass (verified, durable, non-obvious, actionable), tells the model to search
+  before writing a near-duplicate and to correct by reusing a subject rather
+  than contradict — and says that saving nothing is a normal answer, because a
+  review that always writes is how memory fills with noise. The trigger is
+  **derived from the projection** (newest checkpoint/omission node versus newest
+  review marker) rather than held in the runner, so it survives a runner that
+  was killed and a memory component that was down: both were measured failures
+  of the first, in-memory design. It is dispatched over `svc.memory.call` for
+  the same reason — a session runner's catalog does not contain every component
+  tool.
+
 - **A conversation can now search every conversation on the harness, and can
   list them.** `context_recall {mode: "search", scope: "all"}` used to be
   refused for a session call as a "disclosure decision". The boundary was

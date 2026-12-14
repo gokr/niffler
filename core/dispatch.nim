@@ -172,6 +172,17 @@ type
     sub*: ptr natsSubscription
     queue*: seq[string]        # rendered recall blocks, oldest first
     appended*: bool            # at most one block per conversation lifetime
+    writeback*: string         # the one-shot memory REVIEW prompt owed after a
+                               # compaction/trim (issue #259-class: "is what was
+                               # just summarized worth keeping?"). Separate from
+                               # `queue` because it is not a recall: it is not
+                               # subject to the once-per-conversation rule and
+                               # has its own drain.
+    writebackState*: tuple[inFlight: bool, lastPromptAt: float,
+                           factsAtStart: int, failedAt: float]
+                               # one-at-a-time + cooldown bookkeeping. A ref via
+                               # MemoryStream for the same reason `appended`
+                               # lives here: CoreTools is copied by value.
   # Raised from a dispatch's idle slot when a turn cancellation arrives
   # while that dispatch is in flight: the caller stops waiting for the
   # reply immediately. The callee keeps running (NATS request/reply has no

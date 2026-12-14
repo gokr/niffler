@@ -822,6 +822,12 @@ test-sandbox: build var/bin/test_t_sandbox var/bin/niffler-sandbox
 	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" NIF_SANDBOX_ALLOW_DEGRADED=1 ./var/bin/test_t_sandbox
 # Filesystem-tool confinement (issue #91 item 3): the pure reach-gate decision
 # plus the real edit/grep components refusing what the policy excludes.
+# The write side of durable memory. Recall is automatic; memory_remember is
+# only ever called if the model thinks to call it, so a checkpoint (the one
+# moment the harness knows something was learned) queues a bounded review
+# prompt, rendered by the memory component and appended as ordinary history.
+test-memory-review: build var/bin/test_t_memory_review var/bin/fixture-mock-llm var/bin/memory var/bin/compaction
+	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_memory_review
 # Cross-conversation search + conversation discovery. The refusal that used to
 # guard scope:all was incoherent (session_info already read any conversation's
 # header); what replaced it is AUDIT — the reply names what it read.
@@ -840,8 +846,8 @@ test-evidence: build var/bin/test_t_evidence_unit var/bin/test_t_evidence var/bi
 	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_evidence
 # The durable objective record (issue #52): the record survives compaction by
 # being CITED, not paraphrased.
-test-goal: build var/bin/test_t_goal_record_unit var/bin/test_t_goal var/bin/goal var/bin/compaction var/bin/fixture-mock-llm var/bin/fixture-compaction
-	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_goal_record_unit
+test-goal: build var/bin/test_t_goalrecord_unit var/bin/test_t_goal var/bin/goal var/bin/compaction var/bin/fixture-mock-llm var/bin/fixture-compaction
+	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_goalrecord_unit
 	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_goal
 test-fsgate: build var/bin/test_t_fsgate_unit
 	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_fsgate_unit

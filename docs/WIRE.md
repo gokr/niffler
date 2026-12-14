@@ -2430,6 +2430,49 @@ No provider billing calls, no invoice reconciliation, no automatic model
 downgrade, and no cross-conversation rollup — children keep their own meters, so
 a parent's total excludes its subagents' spend.
 
+## Memory write-back (`memory_review_prompt`)
+
+Recall is automatic, but `memory_remember` is only ever called if the model
+thinks to call it — so every downstream capability (search, injected blocks,
+"don't repeat the same investigation") is bounded by write discipline that
+nothing enforced. A long conversation that never thinks about memory learns
+nothing, and the only thing that used to prompt a write was the prompt hint.
+
+The moment the harness KNOWS something was learned is a **checkpoint**: a
+compaction or trim has just removed history, so the request itself is cheap and
+ignoring it loses knowledge the model is holding right now.
+
+### The contract
+
+- **`memory_review_prompt` (memory component, `hidden: true`)** renders the
+  prompt: the same component that owns the facts owns the wording, so a
+  deployment can change or suppress it without touching core.
+- **Core appends it as ordinary history** — a `role: user` message carrying a
+  `memoryReview` marker — at the next safe boundary after a lossy projection
+  change, through the same `ctxAppend` path as everything else.
+- **The trigger is derived from the projection, not from runner memory.** The
+  newest `nsCheckpoint`/`nsNotice` node is compared against the newest
+  `memoryReview` message; a loss with no later review is owed one. This is the
+  same rule the goal block and the tool-pair repair use, and it is what makes
+  the guarantee survive a runner that was killed and a memory component that was
+  down: both are re-derived, so the prompt still lands when the component comes
+  back.
+- **It is dispatched over `svc.memory.call`, not through the tool catalog.** A
+  session runner's catalog holds core tools plus its frozen/on-demand direct
+  set, so a component tool the conversation never reached for is absent. The
+  catalog entry is used only as a cheap "is the component registered"
+  short-circuit; the call itself goes to the subject.
+- **Bounded**: one per loss, at most one per 10 minutes, and a missing or broken
+  memory component costs the nudge — never the turn. A conversation that never
+  compacts is never prompted.
+
+The prompt asks for **judgement, not a summary** — the summary already exists
+(the checkpoint). It names the four tests a fact must pass (verified, durable,
+non-obvious, actionable), tells the model to `memory_search` before writing a
+near-duplicate, to correct by reusing a subject rather than contradict, and that
+doing nothing is a normal answer. That last line matters: a review that always
+produces a write is how a memory fills with noise.
+
 ## Conversations (`conversation_list`, cross-conversation search)
 
 Two capabilities that were adjacent-but-missing, and one guard that was removed.
