@@ -909,6 +909,102 @@ proc modelPrice*(ct: CoreTools, model: string): ModelPrice =
   ct.priceBook.parsed[model] = (seen: true, price: price)
   price
 
+const memoryReviewCooldownS = 600.0
+  ## At most one review per 10 minutes of wall clock. A checkpoint is a trigger;
+  ## a thrash loop produces several, and one prompt per compaction would teach
+  ## the model to ignore the prompt.
+
+proc queueMemoryReview*(ct: CoreTools, trigger: string) =
+  ## Retained as a no-op shim.
+  ##
+  ## The trigger used to live here as a one-shot flag and was lost with the
+  ## runner that held it (measured: the review owed while the memory component
+  ## was down never fired). The trigger is now DERIVED from the projection
+  ## itself — the newest checkpoint/omission node versus the newest review
+  ## marker — which is the same rule the goal block and the tool-pair repair
+  ## use, so a resumed runner reaches the same answer with no state to carry.
+  ## The call sites stay so a future change can reintroduce an in-memory hint
+  ## without moving them.
+  discard
+
+proc drainMemoryWriteback(ct: CoreTools, p: var Persister,
+                          messages: var seq[JsonNode],
+                          onEvent: proc(kind: string, data: JsonNode)
+                            {.closure.}) =
+  ## Append the one-shot memory review prompt after a compaction/trim.
+  ##
+  ## Rendered BY THE COMPONENT (one writer, one renderer, and the component can
+  ## decide the text is not worth sending) and appended by the runner as
+  ## ordinary history: append-only, never a prefix change. A missing/broken
+  ## memory component costs the nudge, never the turn — and because the trigger
+  ## is DERIVED from the projection, a component that appears later still gets
+  ## its chance (the checkpoint is still the newest unmarked node).
+  if ct.memoryStream == nil: return
+  # The history IS the state (see memoryReviewOwed): find the newest review
+  # marker and the newest checkpoint/omission notice in the projection. Equal or
+  # newer review wins → no second prompt for the same loss.
+  #
+  # Both indices are PROJECTION indices: `p.nodes[i].projectionIndex` is the
+  # documented mapping into `messages`, so compare on that rather than on the
+  # node's array position. Positions shift when a compaction rewrites the
+  # projection; the mapping is what survives. (The two tables are 1:1 today, so
+  # using the raw loop index works by accident — this makes it correct by
+  # construction.)
+  var lastReview = -1
+  var lastLoss = -1
+  var lastLossKind = ""
+  for i, m in messages:
+    if m{"memoryReview"} != nil: lastReview = i
+  for i, n in p.nodes:
+    let pos = n.projectionIndex
+    if n.source in {nsCheckpoint, nsNotice} and pos > lastLoss:
+      lastLoss = pos
+      lastLossKind = (if n.source == nsCheckpoint: "compact" else: "trim")
+  if lastLoss < 0 or lastReview >= lastLoss: return
+  # Rate limit: at most one review per 10 minutes. A checkpoint is only a
+  # trigger; a thrash loop produces several, and a prompt per compaction would
+  # train the model to ignore the prompt. The cooldown is intentional state on
+  # the stream (it is a *rate*, not a fact), so unlike the trigger it may live
+  # in the runner.
+  if epochTime() - ct.memoryStream.writebackState.lastPromptAt <
+      memoryReviewCooldownS:
+    return
+  # Call the component over its own SUBJECT, not through the tool catalog:
+  # a session runner's catalog holds core tools plus its frozen/on-demand
+  # direct set, so a component tool the conversation never reached for is
+  # simply absent — measured, `memory_review_prompt` was never found here and
+  # the review silently never happened. `svc.memory.call` is the same contract
+  # the memory recall lane already uses.
+  let trigger = lastLossKind
+  var text = ""
+  try:
+    let header = ct.storeGetItem("conversation", p.convId).value
+    let workspace = if header == nil: "" else: header{"cwd"}.getStr("")
+    let reply = ct.dispatchSubjectCall("svc.memory.call",
+      "memory_review_prompt",
+      %*{"trigger": trigger, "workspace": workspace}, 4000)
+    if reply{"available"}.getBool(false):
+      text = reply{"block"}.getStr("")
+  except CatchableError:
+    discard
+  if text.len == 0:
+    # A catalog entry is not a live responder: a killed memory component still
+    # resolves the name and fails the dispatch. Nothing is lost — the trigger
+    # lives in the projection, so the next boundary with a live component gets
+    # the same chance.
+    return
+  ct.memoryStream.writebackState.lastPromptAt = epochTime()
+  let activity = %*{"id": "memory-review-" & newId(), "operation": "review",
+    "phase": "applied", "sessionId": p.convId, "trigger": trigger,
+    "bytes": text.len, "createdAt": epochTime(), "injected": true}
+  if ct.activeTurn != nil and ct.activeTurn.id.len > 0:
+    activity["turnId"] = %ct.activeTurn.id
+  ctxAppend(p, messages,
+            %*{"role": "user", "content": text, "memoryReview": activity})
+  if onEvent != nil:
+    onEvent("memory_review", %*{"sessionId": p.convId, "trigger": trigger,
+                                "bytes": text.len})
+
 proc attemptCompaction*(ct: CoreTools, p: var Persister,
                         messages: var seq[JsonNode],
                         frozenTools: JsonNode,
@@ -3860,6 +3956,10 @@ proc attemptCompaction*(ct: CoreTools, p: var Persister,
                           "afterTokens": record{"measurements"}{"promptTokensAfter"}})
   result.status = casCompacted
   result.reason = "compacted"
+  # A checkpoint just removed history: ask, once, whether anything from it is
+  # worth keeping (the write side of memory). Queued here rather than emitted
+  # so the prompt lands at the next safe boundary as append-only history.
+  ct.queueMemoryReview("compact")
 
 proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
               turnAcctOut: var TurnAccounting,
@@ -4319,6 +4419,7 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
     drainMap(ct, p, messages, onEvent)
     drainDiagnostics(ct, p, messages, onEvent)
     drainMemory(ct, p, messages, onEvent)
+    drainMemoryWriteback(ct, p, messages, onEvent)
     drainGoal(ct, p, messages, onEvent)
     discard drainAdvisories(ct, p, messages, onEvent, turnId)
     discard drainNotices(ct, p, messages, onEvent, turnId)
@@ -4353,6 +4454,7 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
         drainMap(ct, p, messages, onEvent)
         drainDiagnostics(ct, p, messages, onEvent)
         drainMemory(ct, p, messages, onEvent, force = true)
+        drainMemoryWriteback(ct, p, messages, onEvent)
         drainGoal(ct, p, messages, onEvent)
         discard drainAdvisories(ct, p, messages, onEvent, turnId)
         verdict = checkContext(p, messages, onEvent, turnId, toolTokens)
@@ -4376,6 +4478,11 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
           verdict = checkContext(p, messages, onEvent, turnId, toolTokens)
       if verdict.startsWith("pressure:"):
         runTrimRung(p, messages, toolTokens, onEvent, turnId)
+        # The lossy rung removed history: the review prompt is owed whether or
+        # not the trim was large enough, because what was learned is already
+        # gone from the projection. (queueMemoryReview is idempotent and
+        # rate-limited, so a trim that removed nothing costs one cheap call.)
+        ct.queueMemoryReview("trim")
         verdict = checkContext(p, messages, onEvent, turnId, toolTokens)
     if verdict.len > 0:
       let detail = if verdict.startsWith("pressure:"):
@@ -4559,6 +4666,7 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
               drainMap(ct, p, messages, onEvent)
               drainDiagnostics(ct, p, messages, onEvent)
               drainMemory(ct, p, messages, onEvent, force = true)
+              drainMemoryWriteback(ct, p, messages, onEvent)
               drainGoal(ct, p, messages, onEvent)
               discard drainAdvisories(ct, p, messages, onEvent, turnId)
               overflowVerdict =
@@ -4580,6 +4688,7 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
                   checkContext(p, messages, onEvent, turnId, toolTokens)
             if overflowVerdict.startsWith("pressure:"):
               runTrimRung(p, messages, toolTokens, onEvent, turnId)
+              ct.queueMemoryReview("trim")
               overflowVerdict =
                 checkContext(p, messages, onEvent, turnId, toolTokens)
           if overflowVerdict.len == 0:
@@ -4614,6 +4723,7 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
                 drainMap(ct, p, messages, onEvent)
                 drainDiagnostics(ct, p, messages, onEvent)
                 drainMemory(ct, p, messages, onEvent, force = true)
+                drainMemoryWriteback(ct, p, messages, onEvent)
                 discard drainAdvisories(ct, p, messages, onEvent, turnId)
               if readyAsIs or (ceiling > 0 and measure + outputReserve(p) <= ceiling) or
                   (ceiling <= 0 and measure < promptTokens):
