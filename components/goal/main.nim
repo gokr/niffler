@@ -170,6 +170,10 @@ comp.tool(%*{"onDemand": true, "timeoutMs": 15000,
     ## Calling it again replaces the objective and advances the revision. A
     ## record the USER wrote or corrected cannot be replaced by a model at all —
     ## that refusal is deliberate, so a user's correction survives.
+    ##
+    ## Give it the objective plus the user's hard constraints and acceptance
+    ## criteria, so later turns still know what was asked and how completion is
+    ## judged, instead of reconstructing it from a summary.
     ## - objective: what the conversation is asked to achieve
     ## - constraints: hard limits the user stated ("no new dependencies")
     ## - acceptance: how completion will be judged, one criterion per item

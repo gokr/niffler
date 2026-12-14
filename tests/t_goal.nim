@@ -156,6 +156,31 @@ proc main() =
   check("the declaration is attributed to the model",
         declared{"updatedBy"}.getStr("") == "model", $declared)
 
+  # Discoverability is part of the feature, not a nicety: these tools are
+  # onDemand, so a model that never calls discover never learns it can declare
+  # an objective. The routing lines must be the ones the registry actually
+  # renders — a missing hint falls back to a truncated description, which is
+  # how a tool ends up listed and never used.
+  let registry = inner(invoke(conv, "discover", %*{}))
+  let registryText = $registry
+  check("the no-argument registry lists the goal tools",
+        registryText.contains("goal_set") and
+        registryText.contains("goal_status"), registryText)
+  check("the component reports more on-demand tools than it previews",
+        registryText.contains("more"), registryText)
+  # The registry truncates long hints for display, so assert the routing line
+  # is present as a hint KEY — that the tool was reached through x-harness.hint
+  # rather than a fallback sentence.
+  check("they carry a routing hint, not just a truncated description",
+        registryText.contains("\"hint\"") and
+        registryText.contains("Declare the durable OBJECTIVE"), registryText)
+  # And a keyword query reaches the tool: a model looking for a way to record
+  # what was asked should find it without knowing the tool's name.
+  let found = inner(invoke(conv, "discover",
+                           %*{"query": "objective constraints acceptance"}))
+  check("a keyword query routes to the goal tools",
+        ($found).contains("goal_set"), $found)
+
   let readBack = inner(invoke(conv, "goal_status", %*{}))
   check("the objective reads back verbatim",
         readBack{"goal"}{"objective"}.getStr("") ==
