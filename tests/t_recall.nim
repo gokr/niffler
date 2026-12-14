@@ -172,17 +172,22 @@ proc main() =
         "unused import os" in m{"text"}.getStr("") and
         "ZEBRAFISH" notin m{"text"}.getStr(""), $m)
 
-  # --- ownership: a leased session may search only its own conversation -----
-  # The runner injects __session for session calls; a search naming another
-  # conversation is refused rather than used. Direct bus callers (this test,
-  # cli) carry no lease and keep unrestricted access.
+  # --- provenance: a leased session may not name another conversation as its
+  # own. The runner injects __session, so a search that names a DIFFERENT
+  # conversation while claiming that injected lease would mislabel where the
+  # text came from. That refusal survives the cross-conversation change; what
+  # went away was the claim that reading another conversation at all was
+  # forbidden (which session_info had never honored anyway).
   let crossRead = call(nc, "recall", "context_recall",
                        %*{"mode": "search", "query": "zebrafish",
                           "session": conv,
                           "__session": {"session": "conv-other"}}, 15_000)
-  check("a leased session cannot read another conversation's history",
+  check("a leased session may not name another conversation as its own",
         not crossRead{"ok"}.getBool(true) and
-        "does not belong to it" in crossRead{"error"}.getStr(""), $crossRead)
+        "may not name another conversation" in crossRead{"error"}.getStr(""),
+        $crossRead)
+  check("the refusal points at scope:all as the supported route",
+        "scope: \"all\"" in crossRead{"error"}.getStr(""), $crossRead)
   let ownRead = call(nc, "recall", "context_recall",
                      %*{"mode": "search", "query": "zebrafish",
                         "__session": {"session": conv}}, 15_000)
@@ -190,8 +195,10 @@ proc main() =
         ownRead{"ok"}.getBool(false) and ownRead{"count"}.getInt(0) == 2,
         $ownRead)
 
-  # --- scope: all — cross-conversation search is a disclosure, and a leased
-  # session may never make it (issue #51: opt-in per call, direct callers only).
+  # --- scope: all — cross-conversation search, and what it discloses -------
+  # A conversation may now reach other conversations (the old refusal was
+  # incoherent — session_info already read any header). What it must do is
+  # SAY what it read, so the answer can be audited rather than inferred.
   let seeded2 = call(nc, "store", "put",
                      %*{"kind": "message", "id": "conv-searchother:000001",
                         "value": %*{"role": "user",
@@ -214,9 +221,17 @@ proc main() =
                        %*{"mode": "search", "query": "zebrafish",
                           "scope": "all",
                           "__session": {"session": conv}}, 15_000)
-  check("a leased session cannot widen to scope:all",
-        not leasedAll{"ok"}.getBool(true) and
-        "only direct bus calls" in leasedAll{"error"}.getStr(""), $leasedAll)
+  check("a leased session may search every conversation",
+        leasedAll{"ok"}.getBool(false) and
+        leasedAll{"count"}.getInt(0) >= 3, $leasedAll)
+  var disclosed: seq[string] = @[]
+  if leasedAll{"conversations"} != nil:
+    for c in leasedAll["conversations"]: disclosed.add c.getStr("")
+  check("the reply names every conversation it read",
+        "conv-searchother" in disclosed and conv in disclosed, $disclosed)
+  check("the foreign hit's own conversation is credited",
+        leasedAll{"matches"}[0]{"id"}.getStr("").startsWith("conv-searchother"),
+        $leasedAll{"matches"}[0])
   let badScope = call(nc, "recall", "context_recall",
                       %*{"mode": "search", "query": "zebrafish",
                          "session": conv, "scope": "planet"}, 15_000)

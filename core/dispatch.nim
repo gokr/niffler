@@ -1620,6 +1620,75 @@ proc handleCoreTool*(ct: CoreTools, tool: string, args: JsonNode): JsonNode =
           discard
       comps.add(entry)
     return %*{"components": comps, "at": now}
+  of "conversation_list":
+    ## Discovery for the model: which conversations exist. `context_recall`
+    ## {mode: "search", scope: "all"} finds TEXT but cannot tell you what there
+    ## is to search, and `session_info` needs an id you already hold — so
+    ## "what have we worked on in this repo?" had no answer from inside a
+    ## conversation at all. A human could always enumerate (`cli call list`,
+    ## the tty shell's `sessions`); this is the same view for the model.
+    ##
+    ## Paged with an id cursor rather than an offset: ids embed a creation
+    ## time, so "older than this id" is a stable boundary even while a
+    ## concurrent conversation is being written. Newest first.
+    let wantLimit = max(1, min(args{"limit"}.getInt(20), 200))
+    let wantWorkspace = args{"workspace"}.getStr("").strip()
+    let afterId = args{"after"}.getStr("").strip()
+    var rows: seq[JsonNode] = @[]
+    let all = try:
+        ct.storeListItems("conversation", "", 1000, 10_000)
+      except CatchableError as e:
+        return %*{"error": "conversation_list could not read the store: " & e.msg}
+    var over = false
+    if all.len >= 1000: over = true
+    # Newest first: the id carries the creation time, so sorting ids descending
+    # is the chronology without a second index.
+    var ids: seq[string] = @[]
+    for item in all:
+      let id = item{"id"}.getStr("")
+      if id.len > 0: ids.add id
+    ids.sort(proc(a, b: string): int = cmp(b, a))
+    for id in ids:
+      if afterId.len > 0 and cmp(id, afterId) >= 0: continue
+      var item: JsonNode = nil
+      for it in all:
+        if it{"id"}.getStr("") == id: item = it
+      if item == nil: continue
+      let v = item{"value"}
+      if v == nil or v.kind != JObject: continue
+      let cwd = v{"cwd"}.getStr("")
+      if wantWorkspace.len > 0 and not cwd.startsWith(wantWorkspace): continue
+      # A conversation with no header fields at all is a shell someone created
+      # and never used; it is not "work done here", so it does not belong in a
+      # discovery list. `createdAt` is written with the header, so its absence
+      # identifies that case without another read.
+      if v{"createdAt"} == nil: continue
+      var row = %*{"id": id,
+                   "title": v{"title"}.getStr(""),
+                   "createdAt": v{"createdAt"}.getFloat(0)}
+      for f in ["model", "provider", "cwd", "messageCount"]:
+        if v{f} != nil: row[f] = v{f}
+      rows.add row
+      if rows.len >= wantLimit:
+        break
+    var reply = %*{"count": rows.len, "conversations": %rows,
+                 "scope": "newest first"}
+    if wantWorkspace.len > 0: reply["workspace"] = %wantWorkspace
+    if rows.len >= wantLimit and rows.len > 0:
+      # More may exist past the page: hand back the cursor rather than letting
+      # a caller believe it has seen everything.
+      let last = rows[^1]
+      if last != nil and last{"id"} != nil: reply["nextAfter"] = last{"id"}
+      reply["hasMore"] = %true
+    else:
+      reply["hasMore"] = %false
+    if over:
+      # The store's own list cap. Named explicitly so a shorter-than-asked list
+      # is never misread as "that is all there was".
+      reply["truncated"] = %true
+      reply["notice"] = %("the store returned its 1000-document page cap; " &
+        "narrow with workspace or page with after to see the rest")
+    reply
   of "session_info":
     ## Read-only conversation introspection for the LLM: the current session
     ## (its runner injects the session id when the arg is absent — see
@@ -3530,8 +3599,16 @@ proc dispatchToolCall*(ct: CoreTools, tool: string, args: JsonNode,
 
   # Core tools: executed locally by the system harness; in a session runner
   # they are forwarded over the bus (svc.core.call) — one implementation.
+  # A hand-written list of core's LOCAL tools, and it has to be kept in step by
+  # hand: `conversation_list` was registered in the catalog, had a handler, and
+  # was still unreachable because it was missing HERE — the catalog said the
+  # tool existed while dispatch routed it to svc.<component>.call and answered
+  # "core has no tool". Two lists of the same fact is the bug; the handler's
+  # own fallthrough (`core has no tool`) is what makes a missing entry look
+  # like a missing tool.
   if tool in ["spawn", "catalog", "kill", "remove", "status", "discover",
-              "session_info", "activity_list", "prompt_preview", "context_status",
+              "session_info", "conversation_list", "activity_list",
+              "prompt_preview", "context_status",
               "doctor", "ui", "admission_get", "sandbox_inherit",
               "conversation_delete", "toolset", "profile", "core_config"] and
       not ct.runner:

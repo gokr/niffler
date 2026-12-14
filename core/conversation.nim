@@ -7913,9 +7913,16 @@ proc pumpCoreCalls*(ct: CoreTools, sub: ptr natsSubscription) =
     var resp: Envelope
     try:
       case env.tool
+      # THE THIRD list of core's local tools, and the one that governs every
+      # direct svc.core.call. `conversation_list` was registered in the catalog,
+      # had a handler in handleCoreTool, and was in dispatchToolCall's local
+      # list — and still answered "core has no tool" because it was missing
+      # HERE. Three copies of one fact is the actual defect: the catalog can say
+      # a tool exists while a tool-name allowlist silently drops the call, and
+      # the resulting error reads exactly like a missing tool.
       of "spawn", "catalog", "kill", "remove", "status", "discover", "ui",
           "session_prepare", "sandbox_inherit",
-          "session_info", "activity_list", "prompt_preview",
+          "session_info", "conversation_list", "activity_list", "prompt_preview",
           "context_status", "doctor", "admission_get",
           "conversation_delete", "toolset", "profile", "core_config":
         let r = ct.handleCoreTool(env.tool, env.args)

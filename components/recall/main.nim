@@ -21,7 +21,7 @@
 ## content whose original it first durably kept (canonical body or spill
 ## document), so a broken spill doc can never cost the last copy.
 
-import std/[json, strutils]
+import std/[json, sets, strutils]
 import niffler/sdk
 
 const
@@ -82,6 +82,27 @@ proc searchSnippet(m: JsonNode, query: string, maxBytes: int): string =
   let endAt = min(at + maxBytes, raw.len)
   (if startAt > 0: "…" else: "") & raw[startAt ..< endAt] &
     (if endAt < raw.len: "…" else: "")
+
+func convOf*(id: string): string =
+  ## "conv-…:000090" / "conv-…:#ck3" → the conversation id part.
+  for i, c in id:
+    if c == ':' or c == '#': return id[0 ..< i]
+  id
+
+proc conversationsOf(matches: JsonNode): JsonNode =
+  ## The distinct conversation ids a hit list came from, in first-seen order.
+  ## A cross-conversation search is a disclosure, and a disclosure the caller
+  ## cannot SEE is one it cannot judge — so the ids travel with the result
+  ## instead of being implied by `"*"`. Bounded by the hit count, so this
+  ## cannot grow the reply.
+  result = newJArray()
+  var seen = initHashSet[string]()
+  if matches == nil: return
+  for m in matches:
+    let conv = convOf(m{"id"}.getStr(""))
+    if conv.len == 0 or conv in seen: continue
+    seen.incl conv
+    result.add(%conv)
 
 proc searchGrep(c: Component, conv, query, roleFilter, scope: string,
                 limit: int): JsonNode =
@@ -160,7 +181,13 @@ proc searchViaStore(c: Component, conv, query, roleFilter, scope: string,
   %*{"conversation": (if scope == "session": conv else: "*"), "query": query,
      "mode": "search", "scope": scope, "via": "store.search",
      "ranked": ranked, "count": matches.len, "matches": matches,
-     "capped": capped}
+     "capped": capped,
+     # Which conversations these hits came from. A cross-conversation search
+     # is a disclosure, and a disclosure the caller cannot SEE is one it cannot
+     # judge — so the ids travel with the result instead of being implied by
+     # `"*"`. Empty for a single-conversation search, where the answer is the
+     # one id the caller already named.
+     "conversations": conversationsOf(matches)}
 
 proc searchConversation(c: Component, conv, query, roleFilter, scope: string,
                         limit: int): JsonNode =
@@ -179,12 +206,6 @@ proc searchConversation(c: Component, conv, query, roleFilter, scope: string,
     return searchViaStore(c, conv, query, roleFilter, scope, limit)
   except CatchableError:
     return searchGrep(c, conv, query, roleFilter, scope, limit)
-
-proc convOf(id: string): string =
-  ## "conv-…:000090" / "conv-…#ck3" → the conversation id part.
-  for i, c in id:
-    if c == ':' or c == '#': return id[0 ..< i]
-  id
 
 proc resolveRef(c: Component, refNode: JsonNode, mode, query: string,
                 offset, limit: int): JsonNode =
@@ -286,14 +307,14 @@ proc main() =
     "session": {"type": "string",
                 "description": "search: which conversation to search (defaults to this one)"},
     "scope": {"type": "string", "enum": ["session", "all"],
-              "description": "search: \"session\" (default) searches one conversation; \"all\" searches every stored conversation — a cross-conversation disclosure, so a session call may not use it (direct bus callers only)"},
+              "description": "search: \"session\" (default) searches this conversation; \"all\" searches every stored conversation on this harness. Use \"all\" when the answer is not in this thread — \"where did we work out the retry policy?\" — and note that the reply names the conversations it read (`conversations`) so you can cite where a hit came from"},
     "role": {"type": "string",
              "description": "search: only messages with this role (user, assistant, tool, system, error)"},
     "offset": {"type": "integer", "minimum": 1,
                "description": "full mode: start line (default 1)"},
     "limit": {"type": "integer", "minimum": 1,
               "description": "full mode: max lines (default 2000, read's cap); match/search mode: max results (default 50 / 20)"}
-  }, description = "Retrieve original content that was replaced in this conversation's context (pruned tool results, spilled command output, compaction checkpoints). Every notice naming replaced content carries its ref verbatim — pass it back here unchanged. mode:search finds messages across the conversation's ENTIRE history — including the span a trim or compaction dropped, where no notice names individual refs — ranked by relevance through the store's search index, returning bounded one-line hits you can then read in full by ref. Reach for it when exact wording or the full body of a large result matters and the ref is unknown (which messages discussed X?), or when a summary lost a detail you need back.")
+  }, description = "Retrieve original content that was replaced in this conversation's context (pruned tool results, spilled command output, compaction checkpoints). Every notice naming replaced content carries its ref verbatim — pass it back here unchanged. mode:search finds messages across the conversation's ENTIRE history — including the span a trim or compaction dropped, where no notice names individual refs — ranked by relevance through the store's search index, returning bounded one-line hits you can then read in full by ref. Reach for it when exact wording or the full body of a large result matters and the ref is unknown (which messages discussed X?), or when a summary lost a detail you need back. Searching scope: \"all\" also finds what OTHER conversations established (a decision, a command that worked, a gotcha) — the durable memory component holds the distilled facts, while this holds what was actually said; try memory_search first for a fact, this for the discussion around it.")
   schema["x-harness"] = %*{"onDemand": true, "runner": true, "sessionId": true,
                            "timeoutMs": 15_000, "effect": "read"}
 
@@ -312,12 +333,28 @@ proc main() =
         # The conversation's whole canonical history, projection or not. The
         # runner injects __session for session calls (x-harness.sessionId);
         # direct bus callers (tests, cli) carry no lease and name the target
-        # with an explicit "session". OWNERSHIP (search reads whole
-        # conversations — the store's list does not leak whole kinds from a
-        # session either): a leased call may search only its own
-        # conversation — including under scope: "all", which reads every
-        # conversation and is therefore a cross-conversation disclosure for
-        # direct bus calls (cli, operator tooling) only.
+        # with an explicit "session".
+        #
+        # CROSS-CONVERSATION SEARCH IS ALLOWED (it used to be refused here). It
+        # was refused as a "disclosure decision" (#51 acceptance 4), but the
+        # boundary was incoherent: `session_info` already reads ANY
+        # conversation's header by id with no ownership check at all, and a
+        # conversation's title is the first line of its first user message — so
+        # the disclosure the guard prevented already happened, more coarsely,
+        # through a different tool. A rule that one tool honours and its
+        # neighbour ignores is not a boundary; it is an accident of which tool
+        # got the check.
+        #
+        # What replaces it is AUDIT, not refusal: the reply names the
+        # conversations it read (`conversations`), so a disclosure is visible to
+        # the caller instead of implied by a "*". That is the same instinct the
+        # rest of this harness follows (sandbox `seams`, cost `unpriced`,
+        # `false_completions`): state the truth rather than imply it.
+        #
+        # One refusal remains, and it is about PROVENANCE rather than privacy: a
+        # conversation may not claim to be searching its own history while
+        # naming somebody else's as `session`. That would mislabel where the
+        # text came from, which no reader can recover from afterwards.
         let scope = args{"scope"}.getStr("session")
         if scope notin ["session", "all"]:
           return errResult(
@@ -327,13 +364,10 @@ proc main() =
         let injected = args{"__session"}{"session"}.getStr("")
         if injected.len > 0 and explicit.len > 0 and explicit != injected:
           return errResult(
-            "context_recall: search may only read this conversation's " &
-            "history — " & explicit & " does not belong to it", "forbidden")
-        if injected.len > 0 and scope == "all":
-          return errResult(
-            "context_recall: scope: \"all\" reads other conversations' " &
-            "history — only direct bus calls (cli, operator tooling) may " &
-            "do that", "forbidden")
+            "context_recall: a session call may not name another " &
+            "conversation as its own — " & explicit & " is not this " &
+            "conversation. Use scope: \"all\" to search other conversations.",
+            "forbidden")
         let conv = if explicit.len > 0: explicit
                    else: injected
         try:
