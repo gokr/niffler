@@ -266,3 +266,51 @@ const goalMarkerKey* = "goal"
   ## baseline, status}`. It is how a resumed runner derives which revision the
   ## conversation already saw WITHOUT persisting extra state — the history is
   ## the record (the same rule compaction and the tool-pair repair follow).
+
+proc latestGoalMarker*(messages: openArray[JsonNode]):
+    tuple[seen: bool, digest: string, revision: int] =
+  ## The newest injected goal block in a projection, if any.
+  ##
+  ## The marker IS the record of what the model has already been told, so this
+  ## is how a restarted runner re-derives the answer without persisting any
+  ## extra state (the same rule as the compaction ledger and the tool-pair
+  ## repair): read history, never a side channel.
+  for i in countdown(messages.high, 0):
+    let marker = messages[i]{"goal"}
+    if marker != nil and marker.kind == JObject:
+      return (seen: true, digest: marker{"digest"}.getStr(""),
+              revision: marker{"revision"}.getInt(0))
+  (seen: false, digest: "", revision: 0)
+
+proc goalBlockDecision*(messages: openArray[JsonNode]; historyReduced: bool;
+                        currentDigest: string): tuple[owed: bool,
+                                                      baseline: bool] =
+  ## Is a goal block owed for this projection, and in which shape?
+  ##
+  ## PURE, and separated from the I/O (asking the `goal` component for the
+  ## current record, and the compiler's checkpoint/omission node table) so the
+  ## interesting part — "is this a new objective or a re-statement after a
+  ## loss?" — can be exercised as a sequence without a harness.
+  ##
+  ## - the newest block the conversation already holds matches the current
+  ##   record → nothing is owed. No token tax on every turn.
+  ## - it matches a DIFFERENT revision → the objective moved, append the change.
+  ## - no block survives AND history was reduced (a checkpoint or omission
+  ##   notice is in the projection) → restate the record VERBATIM. This is the
+  ##   property the feature exists for: a summary cannot drift an objective that
+  ##   is restored from its own record.
+  ## - no block and nothing reduced → first appearance.
+  ##
+  ## The sequence that matters, and the reason this is a pure function:
+  ## trim → compact → trim in one turn must still yield exactly ONE baseline
+  ## block, and a later change of objective yields exactly one changed block.
+  ## A projection that lost the block twice must not be re-appended twice.
+  let seen = latestGoalMarker(messages)
+  if seen.seen and seen.digest == currentDigest:
+    return (owed: false, baseline: false)
+  result.owed = true
+  # The record is absent from a projection that HAS been reduced: restate it.
+  # A `changed` block would also be correct, but "restated because history was
+  # summarized or trimmed" tells the model exactly why it is seeing the
+  # objective again — the difference between a reminder and a correction.
+  result.baseline = (not seen.seen) and historyReduced

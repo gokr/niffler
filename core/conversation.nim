@@ -33,6 +33,7 @@ import taskpolicy
 import ../sdk/niffler/codingartifact
 import ../sdk/niffler/sandboxpolicy
 import ../sdk/niffler/costmeter
+import ../sdk/niffler/goalrecord
 import attachments
 import approval
 # The wake/notice rules live in a leaf module so `dispatch` (which publishes
@@ -2404,27 +2405,14 @@ proc goalBlockOwed(ct: CoreTools, p: Persister,
   result.text = text
   result.governs = ctx{"governs"}.getBool(false)
   # The newest block the conversation already holds, if any.
-  var seenDigest = ""
-  var seenRevision = 0
-  for i in countdown(messages.len - 1, 0):
-    let marker = messages[i]{"goal"}
-    if marker != nil and marker.kind == JObject:
-      seenDigest = marker{"digest"}.getStr("")
-      seenRevision = marker{"revision"}.getInt(0)
-      break
-  if seenDigest.len > 0 and seenDigest == currentDigest: return
   var reduced = false
   for n in p.nodes:
     if n.source in {nsCheckpoint, nsNotice}:
       reduced = true
       break
-  result.owed = true
-  # The record is absent from a projection that HAS been reduced: restate it.
-  # A `changed` block would also be correct, but "restated because history was
-  # summarized" tells the model exactly why it is seeing the objective again,
-  # which is the difference between a reminder and a correction.
-  result.baseline = seenDigest.len == 0 and reduced
-  discard seenRevision
+  let decision = goalBlockDecision(messages, reduced, currentDigest)
+  result.owed = decision.owed
+  result.baseline = decision.baseline
 
 proc drainGoal(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
                onEvent: proc(kind: string, data: JsonNode) {.closure.}) =

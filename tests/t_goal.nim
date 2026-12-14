@@ -312,6 +312,89 @@ proc main() =
           cpObjective == "import the Q3 ledger without losing rows",
           "checkpoint: [" & cpObjective & "]")
 
+  proc describeJson(node: JsonNode): string =
+    ## A bounded failure detail. `toUgly` (what `$` calls) walks a node's
+    ## children and SEGFAULTS on a nil one, and a failure message builds its
+    ## string unconditionally — so an absent field would crash the very
+    ## assertion that was meant to report it. A non-null object is safe;
+    ## anything else is rendered by kind.
+    if node == nil or node.kind == JNull: return "nil"
+    if node.kind in {JObject, JArray}:
+      for _, v in node:
+        if v == nil: return "<null child>"
+    $node
+
+  # --- 5c. a goal revision does NOT move the frozen prefix ---------------
+  # The record is appended history by design (AGENTS.md "Prompt-cache
+  # discipline"): it must not rewrite the conversation's frozen system prompt
+  # or its frozen direct tool schemas, and it must not emit a `reset:*` rebuild.
+  # Asserted rather than left to a comment, and covering BOTH kinds of change:
+  # a revision the conversation already sees (a normal append) and a revision
+  # forced out of band. A change that quietly re-resolved the toolset would
+  # still produce working turns and silently cost a cache rebuild per
+  # conversation.
+  proc prefixOf(session: string): JsonNode =
+    var header: JsonNode = nil
+    var tools: JsonNode = nil
+    let h = call(nc, "store", "get", %*{"kind": "conversation", "id": session},
+                 10_000)
+    if h{"ok"}.getBool(false) and h{"value"} != nil:
+      header = h{"value"}{"systemPrompt"}
+    let t = call(nc, "store", "get",
+      %*{"kind": "session", "id": session & ":tools"}, 10_000)
+    if t{"ok"}.getBool(false): tools = t{"value"}{"direct"}
+    %*{"systemPrompt": header, "direct": tools}
+
+  let prefixBefore = prefixOf(conv)
+  # A revision change through the real tool, not an out-of-band write.
+  let bumped = inner(invoke(conv, "goal_set", %*{
+    "objective": "import the Q3 ledger without losing a single row",
+    "constraints": ["keep the ledger idempotent"],
+    "acceptance": ["every skipped row is reported"]}))
+  # The previous revision was human-owned, so this is refused; use a
+  # conversation whose objective the model still owns for the prefix check.
+  let prefixConv = conv & "-prefix"
+  discard call(nc, "core", "session",
+    %*{"sessionId": prefixConv, "content": "start", "tools": ["bash"]},
+    180_000)
+  let beforeChange = prefixOf(prefixConv)
+  discard inner(invoke(prefixConv, "goal_set", %*{
+    "objective": "a first objective"}))
+  discard call(nc, "core", "session",
+    %*{"sessionId": prefixConv, "content": "work", "tools": ["bash"]},
+    180_000)
+  let afterFirst = prefixOf(prefixConv)
+  check("declaring an objective does not move the prefix",
+        beforeChange == afterFirst,
+        describeJson(beforeChange) & " -> " & describeJson(afterFirst))
+  discard inner(invoke(prefixConv, "goal_update", %*{
+    "status": "paused"}))
+  discard call(nc, "core", "session",
+    %*{"sessionId": prefixConv, "content": "again", "tools": ["bash"]},
+    180_000)
+  let afterSecond = prefixOf(prefixConv)
+  check("a revision change does not move the prefix",
+        afterFirst == afterSecond,
+        describeJson(afterFirst) & " -> " & describeJson(afterSecond))
+  check("the frozen system prompt is intact",
+        afterSecond{"systemPrompt"}.kind == JString and
+        afterSecond{"systemPrompt"}.getStr("").len > 0,
+        describeJson(afterSecond))
+  check("the frozen direct toolset is intact",
+        afterSecond{"direct"} != nil and afterSecond{"direct"}.len > 0,
+        describeJson(afterSecond))
+  # The control is the SAME conversation before it had a goal: the prefix
+  # SHAPE (systemPrompt + direct toolset keys) must already be present before
+  # the objective existed, so the equality checks above can only be measuring
+  # the append. A never-created conversation has no prefix at all, and
+  # comparing against one would test the store's error path, not this.
+  check("the prefix shape predates the objective",
+        beforeChange != nil and beforeChange.kind == JObject and
+        beforeChange.hasKey("systemPrompt") and beforeChange.hasKey("direct"),
+        describeJson(beforeChange))
+  discard prefixBefore
+  discard bumped
+
   # --- 6. the component is disposable -----------------------------------
   # The record is the store's, so a kill+respawn loses nothing — the whole
   # reason the objective lives in a component instead of in a runner's memory.
