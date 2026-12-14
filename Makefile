@@ -846,8 +846,8 @@ test-evidence: build var/bin/test_t_evidence_unit var/bin/test_t_evidence var/bi
 	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_evidence
 # The durable objective record (issue #52): the record survives compaction by
 # being CITED, not paraphrased.
-test-goal: build var/bin/test_t_goal_record_unit var/bin/test_t_goal var/bin/goal var/bin/compaction var/bin/fixture-mock-llm var/bin/fixture-compaction
-	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_goal_record_unit
+test-goal: build var/bin/test_t_goalrecord_unit var/bin/test_t_goal var/bin/goal var/bin/compaction var/bin/fixture-mock-llm var/bin/fixture-compaction
+	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_goalrecord_unit
 	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_goal
 test-fsgate: build var/bin/test_t_fsgate_unit
 	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_fsgate_unit
