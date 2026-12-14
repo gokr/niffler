@@ -969,6 +969,28 @@ proc drainMemoryWriteback(ct: CoreTools, p: var Persister,
   if epochTime() - ct.memoryStream.writebackState.lastPromptAt <
       memoryReviewCooldownS:
     return
+  # A failed dispatch backs off — but only while the component is actually
+  # ABSENT. A catalog entry outlives the process (the reaper takes a moment),
+  # so "registered" is not "answering"; once the component is really gone the
+  # failure is cheap to remember, and once it is back the very next boundary
+  # should get its prompt rather than waiting out a timer.
+  let failedAt = ct.memoryStream.writebackState.failedAt
+  if failedAt > 0 and epochTime() - failedAt < 60.0:
+    # Back off ONLY while the SAME dead component generation is still the one
+    # the catalog reports. Two cases must not back off:
+    #
+    #  * the entry is GONE (name empty): a killed component leaves the catalog,
+    #    and when it returns it is a new generation that answers immediately —
+    #    the old code treated "absent" as "same dead generation" and blocked
+    #    the prompt for the whole 60s after a respawn (measured);
+    #  * the entry has a NEW pid: a respawn is exactly the moment the review
+    #    becomes possible, so paying one lookup is the right price.
+    #
+    # Only a still-listed dead generation is retried on the timer.
+    let entry = ct.cat.components.getOrDefault("memory")
+    if entry.name.len > 0 and not registrationAlive(entry) and
+       entry.pid == ct.memoryStream.writebackState.factsAtStart:
+      return
   # Call the component over its own SUBJECT, not through the tool catalog:
   # a session runner's catalog holds core tools plus its frozen/on-demand
   # direct set, so a component tool the conversation never reached for is
@@ -980,9 +1002,14 @@ proc drainMemoryWriteback(ct: CoreTools, p: var Persister,
   try:
     let header = ct.storeGetItem("conversation", p.convId).value
     let workspace = if header == nil: "" else: header{"cwd"}.getStr("")
+    # Bounded, deliberately: this runs on the turn path, and a component whose
+    # catalog entry outlived it (a killed process is still "registered" until
+    # the catalog reaps it) must not cost the 4s default. A missed prompt is
+    # re-derived at the next boundary and costs nothing, so the timeout trades
+    # latency for a later nudge — not for correctness.
     let reply = ct.dispatchSubjectCall("svc.memory.call",
       "memory_review_prompt",
-      %*{"trigger": trigger, "workspace": workspace}, 4000)
+      %*{"trigger": trigger, "workspace": workspace}, 2000)
     if reply{"available"}.getBool(false):
       text = reply{"block"}.getStr("")
   except CatchableError:
@@ -991,7 +1018,16 @@ proc drainMemoryWriteback(ct: CoreTools, p: var Persister,
     # A catalog entry is not a live responder: a killed memory component still
     # resolves the name and fails the dispatch. Nothing is lost — the trigger
     # lives in the projection, so the next boundary with a live component gets
-    # the same chance.
+    # the same chance. Back off too, or every round until it returns pays the
+    # failed lookup's timeout on the turn path.
+    ct.memoryStream.writebackState.failedAt = epochTime()
+    # getOrDefault, never `[]`: indexing a Table with an ABSENT key raises
+    # "key not found" — and a harness without the optional memory component
+    # has no such key at all. This crashed every turn after a compaction in
+    # precisely the harnesses that do not ship the component (found by the
+    # goal suite: "key not found: memory").
+    ct.memoryStream.writebackState.factsAtStart =
+      ct.cat.components.getOrDefault("memory").pid
     return
   ct.memoryStream.writebackState.lastPromptAt = epochTime()
   let activity = %*{"id": "memory-review-" & newId(), "operation": "review",

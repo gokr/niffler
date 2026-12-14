@@ -174,6 +174,15 @@ proc main() =
         midTurn{"turnError"}.getStr("").len == 0, $midTurn)
   check("and no review is invented for it",
         reviewMarks(nc, mid).len == 0, $reviewMarks(nc, mid).len)
+  # The premise of the assertions below: this conversation must ACTUALLY have
+  # lost history, or "the review lands later" is testing nothing. Asserted, not
+  # assumed — the first version of this test flaked exactly here.
+  let midProjection = call(nc, "store", "get",
+    %*{"kind": "context_projection", "id": mid}, 10_000)
+  let midCompacted = midProjection{"ok"}.getBool(false) and
+                     midProjection{"value"}{"generation"}.getInt(0) >= 1
+  check("the memory-less conversation really did compact",
+        midCompacted, "no context_projection for " & mid)
   let respawned = call(nc, "core", "spawn",
     %*{"name": "memory", "binary": sandbox.sandboxBin("memory")}, 30_000)
   check("the memory component can be respawned", respawned{"error"} == nil,

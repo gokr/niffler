@@ -179,7 +179,7 @@ type
                                # subject to the once-per-conversation rule and
                                # has its own drain.
     writebackState*: tuple[inFlight: bool, lastPromptAt: float,
-                           factsAtStart: int]
+                           factsAtStart: int, failedAt: float]
                                # one-at-a-time + cooldown bookkeeping. A ref via
                                # MemoryStream for the same reason `appended`
                                # lives here: CoreTools is copied by value.

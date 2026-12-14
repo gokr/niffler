@@ -32,7 +32,14 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # 45 -> 60 (2026-12): the suite grew from 132 to 140 tests and the build
+    # phase compiles every test binary, so main's own run reached 43m against a
+    # 45m ceiling — 2 minutes of headroom, and the first PR to add a test
+    # cancelled mid-run with a CANCELLED (not failed) check, which reads as
+    # infrastructure noise rather than "the suite is too big for its budget".
+    # Raising it keeps the same intent (a hung test must fail, not eat the
+    # runner) with room for the suite to grow; it is a ceiling, not a target.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
