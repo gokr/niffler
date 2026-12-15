@@ -281,7 +281,9 @@
             degrades silently — and everything dropped stays <em>recallable</em>.
             A durable <code>goal</code> record keeps the objective in your own
             words; after a trim or compaction it is re-stated verbatim, so a
-            summary cites the goal instead of paraphrasing it.</p>
+            summary cites the goal instead of paraphrasing it. A trim or
+            compaction also queues one bounded memory review, so the model can
+            save what was just learned — and saving nothing is a normal answer.</p>
         </article>
         <article>
           <h3 data-i18n="f.conv.h">One conversation = one process</h3>
