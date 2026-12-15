@@ -41,6 +41,12 @@ type
       ## Persisted per-conversation auto-approve lookup (set by the harness
       ## after CoreTools exists; queries the store). When it returns true the
       ## gate grants without asking any client — no dialog flashes anywhere.
+    hookNote*: string
+      ## A pre-tool hook's reason, shown to the human beside the ordinary
+      ## approval question when the hook's verdict was "ask". Set by the
+      ## dispatch gate around the call and cleared after: the approval
+      ## transport is the same, so a hook ask does not get a second prompt
+      ## mechanism (issue #146).
     taskPolicy*: JsonNode
       ## The conversation's effective unattended task policy (docs/FLEET.md
       ## §5), set around a turn exactly like approvalMode. Task-scoped auto
@@ -297,6 +303,10 @@ proc askUi*(a: Approval, tool: string, args: JsonNode): bool =
   let manifest = approvalManifest(args)
   if manifest != nil:
     payload["manifest"] = manifest
+  if a.hookNote.len > 0:
+    # A hook asked for a human too; its reason rides the same request so the
+    # client can show WHY the gate fired, not just the tool and its arguments.
+    payload["hookReason"] = %a.hookNote
   askHuman(a, payload, a.timeoutMs)
 
 proc askContinue*(a: Approval, dimension, detail: string): bool =

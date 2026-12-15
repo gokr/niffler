@@ -1657,6 +1657,101 @@ broadcast immediately. The gate verdict is published on
 `ev.approval.resolved` so other clients dismiss stale modals. Timeout →
 denied. No human reachable → deny. `NIF_AUTO_APPROVE=1` bypasses.
 
+## Hook preflight (`hooks_preflight`)
+
+The dispatch gate's policy oracle (issue #146), registered by the `hooks`
+component **only when a policy is loaded** (`NIF_HOOKS_POLICY`). A policy may
+declare `preToolUse` hooks; core asks this tool once per dispatch, *before*
+the human approval gate, and folds the verdicts `deny > ask > allow`.
+
+No policy means no registration: with `NIF_HOOKS_POLICY` unset the tool does
+not exist, core finds nothing in the catalog, and no request is published on
+any dispatch path — the no-config case is the pre-#146 path exactly.
+
+Request:
+
+```json
+{"tool": "bash", "component": "bash", "effect": "write",
+ "args": {"command": "rm -rf build"}, "writes": [],
+ "argsDigest": "…", "sessionId": "conv-…", "caller": "webui-4",
+ "turnId": "turn-…", "callId": "…"}
+```
+
+Reply:
+
+```json
+{"verdict": "deny", "reason": "rm -rf is not allowed in this workspace",
+ "hookId": "no-rm-rf",
+ "hooks": [{"id": "no-rm-rf", "matched": true, "verdict": "deny",
+            "ok": true, "strict": true, "ranProcess": false,
+            "durationMs": 0, "reason": "…"}],
+ "evaluated": 2, "policyLoaded": 2, "policyError": ""}
+```
+
+`verdict` is `deny`, `ask` or `allow`; `evaluated` counts every declared hook,
+including the ones that did not match (they are reported as `matched: false`
+with an `allow` verdict, and are never executed). `writes` is the call's
+resolved write-path claim (the same computation the write-arbitration gate
+uses), so `match.paths` globs see exactly the paths a lock would have claimed.
+
+The gate is asked over the component SUBJECT (`svc.hooks.call`), not through
+core's tool catalog: a session runner's catalog holds core tools plus its own
+direct set, so a component tool the conversation never reached for is absent
+from it. The catalog entry is used only as the "is a policy registered"
+short-circuit. Parallel-safe calls (`x-harness.parallel`) are gated too, one
+preflight per call, before the wave fires — a deny means the target never
+receives the call, which is the whole point of a deny. Client `invoke` and
+core tools (`spawn`, `kill`, `remove`, `conversation_delete`, …) pass the
+gate as well, so a policy can deny the very calls that would remove it.
+
+Two boundaries, stated rather than implied:
+
+- `catalog` is **exempt** from the gate. It is read-only introspection and the
+  way a session runner bootstraps its tool catalog; gating it would turn a
+  policy failure into "every tool is unavailable" rather than a refusal.
+- A policy is a property of a **running** component. Killing the `hooks`
+  component returns dispatch to today's behavior, exactly as a missing
+  `memory` component costs recall. The agent cannot do this: `spawn`, `kill`,
+  `remove` and `conversation_delete` traverse the same gate and need a human
+  (and a policy may deny them). A hook command must not call back into the
+  harness — that dispatch re-enters the same policy — but the gate budget
+  bounds the recursion.
+
+Gate semantics (the only enforcer is core dispatch):
+
+- `deny` refuses the call before the target component sees it; the tool result
+  is `[E_HOOK_DENIED] <reason> (<hookId>)`, explicitly not an approval
+  decline;
+- `ask` routes into the existing approval transport (see [Approvals](#approvals)
+  below) — a directed request to the turn's caller, the broadcast fallback,
+  the same timeout, and deny-when-no-human-is-reachable. The hook's reason
+  rides the request as `hookReason`. A hook ask never yields a second prompt
+  for the same call: a grant is remembered for that tool+args digest and the
+  ordinary approval check consumes it once;
+- `allow` changes nothing: `x-harness.approval: "always"` still asks, and
+  `NIF_AUTO_APPROVE=1` skips the prompt but not a hook `deny`.
+
+**Fail posture.** A `strict: true` hook that times out, exits non-zero or
+prints something other than `{"verdict":"deny|ask|allow"}` fails **closed**;
+the same hook without `strict` fails **open** and the warning is recorded on
+the audit event. The gate budget is `NIF_HOOKS_GATE_TIMEOUT_MS` (default
+2000, clamped 200..10000) and rides the caller's existing dispatch wait — a
+hanging hook cannot extend a turn.
+
+Each evaluated hook emits an append-only **`ev.hook.execution`** event (never
+the frozen prefix):
+
+```json
+{"hookId": "no-rm-rf", "event": "preToolUse", "tool": "bash",
+ "component": "bash", "sessionId": "conv-…", "turnId": "turn-…",
+ "callId": "…", "matched": true, "verdict": "deny",
+ "reason": "rm -rf is not allowed in this workspace", "ok": true,
+ "ranProcess": false, "strict": true, "durationMs": 0, "ts": 1797299402.9}
+```
+
+Audit records what a hook did and why; it never participates in the prompt
+cache, and a denial emits no `reset:*` rebuild reason.
+
 ## Conversation controls (`/approvals`, `/limit`, `/compact`)
 
 Per-conversation controls belong to the human, never to the model, and ride

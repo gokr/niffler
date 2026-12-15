@@ -1060,11 +1060,45 @@ proc inheritSandboxPolicyFor*(ct: CoreTools, parentSession, childSession,
 
 
 
+# Forward declarations: handleCoreTool (below) runs the hook gate for core's
+# own tools, while the gate itself is defined near dispatchToolCall where the
+# component-side gate lives. Same-cycle definitions, so these declarations are
+# the ordering bridge.
+proc enforceHookGate*(ct: CoreTools, tool, component, effect: string,
+                      args: JsonNode): string
+proc consumeHookAskGrant*(tool: string, args: JsonNode): bool
+proc clearHookAskGrant*()
+
 proc handleCoreTool*(ct: CoreTools, tool: string, args: JsonNode): JsonNode =
+  # A direct core-tool call (not via dispatchToolCall) starts a fresh gate
+  # context, so a stale hook-ask grant cannot leak into it.
+  clearHookAskGrant()
+  # The hook gate for core's OWN tools (issue #146). This is the one place
+  # every path reaches: a direct svc.core.call from a component or the cli,
+  # a runner's forwarded core-tool call, and the local branch in
+  # dispatchToolCall. Putting it here is what makes "the gate runs for core
+  # tools too" true instead of true only for the runner path.
+  # `catalog` is EXEMPT, and the reason is bootstrap: a session runner seeds
+  # its entire tool catalog from `catalog {op: "snapshot"}` through this gate.
+  # Gating it meant a dead policy component made the seed fail, so every tool
+  # in the new runner became "not available" with an error that named the
+  # wrong thing — the policy would have bricked the harness instead of
+  # refusing one call. It is read-only introspection; the actions worth
+  # policing are the tool calls the catalog leads to.
+  if tool != "catalog":
+    let gateSchema = ct.cat.toolSchema(tool)
+    let gateEffect = if gateSchema == nil: "write"
+                     else: gateSchema{"x-harness"}{"effect"}.getStr("write")
+    let refusal = ct.enforceHookGate(tool, "core", gateEffect, args)
+    if refusal.len > 0:
+      return %*{"error": refusal, "code": "E_HOOK_DENIED"}
   # the self-extension / destructive tools change the harness — human gate first
   if tool in ["spawn", "kill", "remove", "conversation_delete"] and
       ct.approval != nil:
-    if not ct.approval.ask(tool, args):
+    # A hook ask already put this exact call to the human.
+    if consumeHookAskGrant(tool, args):
+      echo "core: " & tool & " already approved through a hook ask"
+    elif not ct.approval.ask(tool, args):
       return %*{"error": "approval denied for " & tool}
   case tool
   of "core_config":
@@ -3590,9 +3624,198 @@ proc releaseWriteLease(ct: CoreTools, callId: string) =
   except CatchableError:
     discard
 
+const hookPreflightTool* = "hooks_preflight"
+  ## The hooks component's pre-tool policy oracle (issue #146). Core asks it
+  ## once per dispatch; it never executes a hook itself.
+
+proc hookGateTimeoutMs*(): int =
+  ## Bounded budget that rides the caller's existing dispatch wait. A slow or
+  ## hanging hook cannot extend a turn beyond it, and the ceiling matches the
+  ## component's own per-hook clamp.
+  var v = 2000
+  try:
+    v = parseInt(getEnv("NIF_HOOKS_GATE_TIMEOUT_MS", "2000"))
+  except CatchableError:
+    discard
+  clamp(v, 200, 10_000)
+
+type
+  HookGateVerdict* = enum
+    hgAllow, hgAsk, hgDeny
+
+  HookGateDecision* = object
+    verdict*: HookGateVerdict
+    reason*: string
+    hookId*: string
+    policyError*: string
+    strict*: bool
+
+proc hookGateDecision*(ct: CoreTools, tool, component, effect: string,
+                       args: JsonNode, callId: string): HookGateDecision =
+  ## Ask the hooks component's preflight tool, once, for a verdict on a call
+  ## that is about to run. The ABSENCE of the component is the normal,
+  ## unchanged path: no probe, no timeout, no latency (asserted in t_hooks_veto).
+  ##
+  ## A policy is a property of a RUNNING component, like every other optional
+  ## capability in this harness. If the component is killed, the policy is
+  ## gone and dispatch returns to today's behavior — the same rule as "memory
+  ## down costs the recall, never the turn". This is not a hole the model can
+  ## use: `core.kill`/`core.remove`/`conversation_delete` go through this same
+  ## gate (they are core tools, and `spawn/kill/remove` already require a
+  ## human), so a policy that forbids removing it is enforced before the kill.
+  ## An operator with a shell can always remove a policy file too; the gate
+  ## protects against the AGENT's choices, not the operator's.
+  result.verdict = hgAllow
+  if tool == hookPreflightTool:
+    return
+  let gateSchema = ct.cat.toolSchema(hookPreflightTool)
+  if gateSchema == nil:
+    return
+  result.strict = gateSchema{"x-harness"}{"strict"}.getBool(false)
+  let session = if ct.nested != nil: ct.nested.session else: ""
+  let turnId = if ct.activeTurn != nil: ct.activeTurn.id else: ""
+  let caller = if ct.approval != nil: ct.approval.caller else: ""
+  # The write paths are part of the hook's matching surface (the policy's
+  # `paths` globs), resolved the SAME way the write-arbitration gate resolves
+  # them so a policy and a lock cannot disagree about what a call touches.
+  # Resolution is best-effort here: a path that cannot be resolved will be
+  # refused by the write gate below anyway, and a policy that cannot see it
+  # must not be the thing that decides.
+  var writes: seq[string] = @[]
+  let schema = ct.cat.toolSchema(tool)
+  if schema != nil:
+    let ws = if ct.nested != nil: ct.nested.workspace else: ""
+    let iso = if ct.nested != nil: ct.nested.isolation else: ""
+    try:
+      writes = writePathsFor(schema, args, ws, ct.root,
+                             workspaceRootsFor(ct), iso)
+    except CatchableError:
+      writes = @[]
+  let req = %*{"tool": tool, "component": component, "effect": effect,
+               "args": (if args == nil: newJObject() else: args),
+               "writes": writes,
+               "argsDigest": argsDigest(args),
+               "sessionId": session, "caller": caller,
+               "turnId": turnId, "callId": callId}
+  var reply: JsonNode
+  try:
+    reply = ct.dispatchSubjectCall("svc.hooks.call", hookPreflightTool,
+                                   req, hookGateTimeoutMs(), caller = "core")
+  except CatchableError as e:
+    # A gate that cannot answer is fail-OPEN unless it declared itself strict
+    # (an operator who marked a hook strict is asking for the opposite default,
+    # docs/research/OPENHANDS.md §3.5).
+    if result.strict:
+      result.verdict = hgDeny
+      result.reason = "pre-tool hook unavailable: " & e.msg
+    else:
+      result.verdict = hgAllow
+      result.policyError = "pre-tool hook unavailable: " & e.msg
+    return
+  if reply == nil:
+    if result.strict:
+      result.verdict = hgDeny
+      result.reason = "pre-tool hook gave no answer"
+    return
+  let policyErr = reply{"policyError"}.getStr("")
+  if policyErr.len > 0:
+    result.policyError = policyErr
+    # A policy that cannot be read must not silently become allow. The
+    # component reports the error precisely so the GATE can decide the
+    # posture; a strict gate refuses, an ordinary one stays out of the way.
+    if result.strict:
+      result.verdict = hgDeny
+      result.reason = "hook policy error: " & policyErr
+      return
+  case reply{"verdict"}.getStr("allow")
+  of "deny":
+    result.verdict = hgDeny
+    result.reason = reply{"reason"}.getStr("blocked by hook policy")
+    result.hookId = reply{"hookId"}.getStr("")
+  of "ask":
+    result.verdict = hgAsk
+    result.reason = reply{"reason"}.getStr("a hook requires human approval")
+    result.hookId = reply{"hookId"}.getStr("")
+  else:
+    result.verdict = hgAllow
+    result.reason = reply{"reason"}.getStr("")
+
+var hookAskGrantKey = ""
+  ## The call a hook-ask human verdict just approved, keyed by tool+args digest.
+  ## It is consumed by the SAME dispatch's later approval check so a hook ask
+  ## does not produce a second prompt. Module-level because CoreTools is copied
+  ## by value and this is a per-call edge, not durable state.
+  ##
+  ## The window between setting and consuming is synchronous (no pump, no
+  ## nested dispatch), so re-entrancy cannot corrupt it; a stale key is also
+  ## cleared at the start of every dispatch.
+
+proc hookGrantKey(tool: string, args: JsonNode): string =
+  tool & "\0" & argsDigest(args)
+
+proc consumeHookAskGrant*(tool: string, args: JsonNode): bool =
+  ## True exactly once for the call the human already approved through a hook
+  ## ask. The caller then skips its own prompt.
+  let key = hookGrantKey(tool, args)
+  if hookAskGrantKey.len > 0 and hookAskGrantKey == key:
+    hookAskGrantKey = ""
+    return true
+  false
+
+proc clearHookAskGrant*() =
+  hookAskGrantKey = ""
+
+proc enforceHookGate*(ct: CoreTools, tool, component, effect: string,
+                      args: JsonNode): string =
+  ## Run the pre-tool hook gate for one dispatch and return a non-empty
+  ## refusal message when the call must not run.
+  ##
+  ## Ordering is the design: hooks run FIRST (cheap, deterministic), the
+  ## existing human gate stays LAST. A hook allow never bypasses
+  ## x-harness.approval; a hook deny never reaches the human. When a hook asks
+  ## and the human grants, the grant is remembered for THIS call so the
+  ## approval gate below does not ask twice.
+  let callId = newId()
+  let decision = hookGateDecision(ct, tool, component, effect, args, callId)
+  if decision.policyError.len > 0 and decision.verdict != hgDeny:
+    echo "core: hook gate note for " & tool & ": " & decision.policyError
+  case decision.verdict
+  of hgDeny:
+    let who = if decision.hookId.len > 0: " [" & decision.hookId & "]" else: ""
+    echo "core: " & tool & " DENIED by hook" & who & ": " & decision.reason
+    return "[E_HOOK_DENIED] " & decision.reason &
+      " — blocked by pre-tool hook policy" &
+      (if decision.hookId.len > 0: " (" & decision.hookId & ")" else: "") &
+      "; this is a policy denial, not an approval decline. Choose another " &
+      "approach or ask the user to change the policy."
+  of hgAsk:
+    # Route into the EXISTING approval transport (no second prompt mechanism).
+    let reason = if decision.reason.len > 0:
+                   decision.reason
+                 else:
+                   "a pre-tool hook requires human approval"
+    if ct.approval == nil:
+      echo "core: " & tool & " hook asks a human but no approval gate exists"
+      return "[E_HOOK_DENIED] " & reason &
+        " (no human is reachable to approve it)"
+    let saved = ct.approval.hookNote
+    ct.approval.hookNote = reason
+    let granted = try:
+      ct.approval.ask(tool, args)
+    finally:
+      ct.approval.hookNote = saved
+    if not granted:
+      return "[E_HOOK_ASK_DENIED] " & reason &
+        " (a human did not approve it)"
+    hookAskGrantKey = hookGrantKey(tool, args)
+  of hgAllow:
+    discard
+  ""
+
 proc dispatchToolCall*(ct: CoreTools, tool: string, args: JsonNode,
                        defaultTimeoutMs: int = 120000,
                        deadlineMs: int = 0): JsonNode =
+  clearHookAskGrant()
   if tool == "invoke":
     return invokeTool(ct, args, defaultTimeoutMs)
   ct.checkToolAllowlist(tool)
@@ -3610,6 +3833,11 @@ proc dispatchToolCall*(ct: CoreTools, tool: string, args: JsonNode,
 
   # Core tools: executed locally by the system harness; in a session runner
   # they are forwarded over the bus (svc.core.call) — one implementation.
+  #
+  # The hook gate runs for core's own tools too, before the local handler:
+  # "every dispatch" means a hook can veto `spawn`/`kill`/`conversation_delete`
+  # exactly like a component tool. (Runners do not execute locally; their call
+  # reaches the system below, where the same gate applies.)
   # A hand-written list of core's LOCAL tools, and it has to be kept in step by
   # hand: `conversation_list` was registered in the catalog, had a handler, and
   # was still unreachable because it was missing HERE — the catalog said the
@@ -3648,22 +3876,38 @@ proc dispatchToolCall*(ct: CoreTools, tool: string, args: JsonNode,
                  else: MonoTime()
   if hasDeadline and getMonoTime() >= deadline:
     raise newException(IOError, "tool '" & tool & "' deadline expired")
+  # Hook gate first (issue #146): a deterministic policy veto is cheap and
+  # runs before the human gate, so a denial never reaches the human. An
+  # "ask" verdict goes through the SAME approval transport below.
+  if comp != "core":
+    let schemaEffect = if schema == nil: "write"
+                       else: schema{"x-harness"}{"effect"}.getStr("write")
+    let refusal = ct.enforceHookGate(tool, comp, schemaEffect, callArgs)
+    if refusal.len > 0:
+      raise newException(ValueError, refusal)
+
   # approval gate: x-harness.approval == "always" needs a human (or NIF_AUTO_APPROVE)
   if schema != nil and schema{"x-harness"}{"approval"}.getStr("") == "always":
-    # A denial already given this turn is final for this turn: refuse at once
-    # rather than making the same call wait out another full approval timeout.
-    # The message says "already denied in this turn" so a model (and a human
-    # reading the transcript) can tell a fresh refusal from a cached one.
-    let gateSession = if ct.nested != nil: ct.nested.session else: ""
-    if approvalDeniedThisTurn(gateSession, tool):
-      raise newException(ValueError, "approval denied for tool '" & tool &
-        "' (already denied in this turn — ask the human, or continue without it)")
-    if ct.approval == nil or not ct.approval.ask(tool, callArgs):
-      noteApprovalDenial(gateSession, tool)
-      raise newException(ValueError, "approval denied for tool '" & tool & "'")
-    if hasDeadline and getMonoTime() >= deadline:
-      raise newException(IOError,
-        "tool '" & tool & "' deadline expired while awaiting approval")
+    # A hook "ask" ALREADY put this exact call to the human through this same
+    # gate; asking again would show the same modal twice. The grant is keyed
+    # to tool+args and consumed once.
+    if consumeHookAskGrant(tool, callArgs):
+      echo "core: " & tool & " already approved through a hook ask"
+    else:
+      # A denial already given this turn is final for this turn: refuse at once
+      # rather than making the same call wait out another full approval timeout.
+      # The message says "already denied in this turn" so a model (and a human
+      # reading the transcript) can tell a fresh refusal from a cached one.
+      let gateSession = if ct.nested != nil: ct.nested.session else: ""
+      if approvalDeniedThisTurn(gateSession, tool):
+        raise newException(ValueError, "approval denied for tool '" & tool &
+          "' (already denied in this turn — ask the human, or continue without it)")
+      if ct.approval == nil or not ct.approval.ask(tool, callArgs):
+        noteApprovalDenial(gateSession, tool)
+        raise newException(ValueError, "approval denied for tool '" & tool & "'")
+      if hasDeadline and getMonoTime() >= deadline:
+        raise newException(IOError,
+          "tool '" & tool & "' deadline expired while awaiting approval")
 
   # per-tool timeout from its schema (x-harness.timeoutMs): the tool's OWN
   # transport cap. A deadline-bounded caller keeps its bound (min of the
@@ -3899,6 +4143,19 @@ proc dispatchToolCalls*(ct: CoreTools,
     let callArgs = if call.args == nil: newJObject() else: call.args.copy()
     if ct.nested != nil:
       applyWorkspace(schema, callArgs, ct.nested.workspace)
+    # The hook gate is a serial preflight here too: parallel waves are a
+    # scheduling optimization, not a policy bypass. A deny/ask must be
+    # settled before the wave fires, because the whole point of a deny is
+    # that the target never receives the call. Ask prompts are handled one
+    # at a time by the same approval gate; the wave itself stays parallel.
+    if comp.len > 0:
+      clearHookAskGrant()
+      let effect = if schema == nil: "write"
+                   else: schema{"x-harness"}{"effect"}.getStr("write")
+      let refusal = ct.enforceHookGate(call.tool, comp, effect, callArgs)
+      if refusal.len > 0:
+        pending[i] = Pending(done: true, tool: call.tool, error: refusal)
+        continue
     # Session-scoped tools must see the live session id on this path too:
     # dispatchToolCall injects it, but parallel-safe waves bypass that
     # function — without this, read's seen-state (unchanged stubs, E_STALE,
