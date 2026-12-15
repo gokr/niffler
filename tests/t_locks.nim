@@ -525,19 +525,31 @@ proc main() =
   let snap = call(nc, "core", "catalog", %*{"op": "snapshot"}, 10_000)
   var inspected = 0
   var claimants: seq[string]
-  for comp in snap{"components"}:
-    for t in comp{"tools"}:
-      inc inspected
-      let tool = comp{"name"}.getStr("") & "." & t{"name"}.getStr("")
-      let policy = t{"schema"}{"x-harness"}
-      if policy == nil: continue
-      # The two ways a tool states "I take no write claim": the read effect
-      # (scheduling *and* ownership) and the explicit none.
-      if policy{"effect"}.getStr("") == "read" or
-         policy{"writes"}{"none"}.getBool(false):
-        let claim = writePathsFor(t{"schema"}, %*{}, ws)
-        if claim.len > 0:
-          claimants.add(tool & " -> " & $claim)
+  # `call` returns {"error": ...} on timeout/failure, so `snap{"components"}`
+  # is NIL then — and iterating a nil node is a SIGSEGV, not an empty loop
+  # (json.nim items asserts on node.kind). Under a loaded 7-way suite this
+  # exact call timed out and took the whole test down with a null deref that
+  # read like a lock bug. Check the shape, then assert.
+  let snapComps = snap{"components"}
+  check("the catalog snapshot answers", snapComps != nil and
+        snapComps.kind == JArray, "snapshot: " & $snap)
+  if snapComps != nil and snapComps.kind == JArray:
+    for comp in snapComps:
+      if comp == nil or comp.kind != JObject: continue
+      let compTools = comp{"tools"}
+      if compTools == nil or compTools.kind != JArray: continue
+      for t in compTools:
+        inc inspected
+        let tool = comp{"name"}.getStr("") & "." & t{"name"}.getStr("")
+        let policy = t{"schema"}{"x-harness"}
+        if policy == nil: continue
+        # The two ways a tool states "I take no write claim": the read effect
+        # (scheduling *and* ownership) and the explicit none.
+        if policy{"effect"}.getStr("") == "read" or
+           policy{"writes"}{"none"}.getBool(false):
+          let claim = writePathsFor(t{"schema"}, %*{}, ws)
+          if claim.len > 0:
+            claimants.add(tool & " -> " & $claim)
   check("catalog snapshot carries tools to inspect", inspected >= 8, $inspected)
   # Since lock_status declares effect:read, a regression here would show up as
   # the locks component's own read tool holding the workspace.
@@ -568,17 +580,25 @@ proc main() =
   # read compute a conflicting one.
   # an earlier case (an anchored glob) legitimately holds part of the tree;
   # release every lease this test still owns before claiming the root.
-  for l in call(nc, "locks", "lock_status", %*{}){"leases"}:
-    discard call(nc, "locks", "lock_release",
-                 %*{"leaseId": l{"leaseId"}.getStr("")})
+  let leaseView = call(nc, "locks", "lock_status", %*{}){"leases"}
+  if leaseView != nil and leaseView.kind == JArray:
+    for l in leaseView:
+      if l == nil or l.kind != JObject: continue
+      discard call(nc, "locks", "lock_release",
+                   %*{"leaseId": l{"leaseId"}.getStr("")})
   let rootHold = acquire("conv-self", "bash-call", @[ws], tool = "bash")
   check("an opaque writer holds the tree", rootHold{"ok"}.getBool(false), $rootHold)
   var conflicts: seq[string]
-  for comp in snap{"components"}:
-    if comp{"name"}.getStr("") != "store": continue
-    for t in comp{"tools"}:
-      if writePathsFor(t{"schema"}, %*{}, ws).len > 0:
-        conflicts.add(t{"name"}.getStr(""))
+  if snapComps != nil and snapComps.kind == JArray:
+    for comp in snapComps:
+      if comp == nil or comp.kind != JObject: continue
+      if comp{"name"}.getStr("") != "store": continue
+      let compTools = comp{"tools"}
+      if compTools == nil or compTools.kind != JArray: continue
+      for t in compTools:
+        if t == nil or t.kind != JObject: continue
+        if writePathsFor(t{"schema"}, %*{}, ws).len > 0:
+          conflicts.add(t{"name"}.getStr(""))
   check("no store tool conflicts with its own conversation's root claim",
         conflicts.len == 0, conflicts.join(", "))
   discard call(nc, "locks", "lock_release", %*{"leaseId": "conv-self:bash-call"})
