@@ -182,6 +182,101 @@ proc main() =
   except ValueError: refused = true
   check("an over-long list item is refused", refused)
 
+
+  # --- 9. the "is a block owed" sequence across trims and compactions -----
+  # The case the end-to-end suite cannot reach deterministically: a trim firing
+  # BETWEEN two compactions in one turn. The rule that must hold is "exactly one
+  # block per objective", no matter how many times the projection loses it.
+  proc marker(rev: int; digest, kind: string): JsonNode =
+    %*{"role": "user", "content": "block rev " & $rev,
+       "goal": {"revision": rev, "digest": digest, "baseline": kind == "base"}}
+
+  # Nothing seen yet, nothing lost: first appearance, not a restatement.
+  var d = goalBlockDecision([], false, "A")
+  check("an untouched projection gets a changed block",
+        d.owed and not d.baseline, $d)
+  # The block is now in the projection and nothing was lost.
+  var msgs = @[marker(1, "A", "changed")]
+  d = goalBlockDecision(msgs, false, "A")
+  check("a block already delivered is not repeated",
+        not d.owed and not d.baseline, $d)
+  # A TRIM that leaves the block in place: still nothing owed.
+  d = goalBlockDecision(msgs, true, "A")
+  check("a trim that keeps the block does not restate it",
+        not d.owed and not d.baseline, $d)
+  # A COMPACTION that replaces the block with a checkpoint: restate verbatim.
+  let afterCompact: seq[JsonNode] = @[]
+  d = goalBlockDecision(afterCompact, true, "A")
+  check("losing the block to a checkpoint owes a BASELINE restatement",
+        d.owed and d.baseline, $d)
+  # Deliver the baseline, then a SECOND trim in the same turn.
+  var msgs2 = @[marker(1, "A", "base")]
+  d = goalBlockDecision(msgs2, true, "A")
+  check("a second trim after the restatement does not repeat it",
+        not d.owed and not d.baseline, $d)
+  # The objective changes after the loss: one CHANGED block, not a baseline.
+  d = goalBlockDecision(msgs2, true, "B")
+  check("a changed objective after a trim is appended as changed",
+        d.owed and not d.baseline, $d)
+  # A compaction that DROPS both blocks (the harness models the loss by passing
+  # the reduced projection) owes one baseline, not two.
+  var reducedAfterTwo: seq[JsonNode] = @[]
+  d = goalBlockDecision(reducedAfterTwo, true, "B")
+  check("a compaction dropping both blocks owes one baseline",
+        d.owed and d.baseline, $d)
+  # The newest marker decides, not the oldest: no resurrection of A.
+  let both = @[marker(1, "A", "base"), marker(2, "B", "changed")]
+  check("the newest marker is what a resumed runner sees",
+        latestGoalMarker(both).digest == "B" and
+        latestGoalMarker(both).revision == 2, $latestGoalMarker(both))
+  check("an empty projection has no marker",
+        not latestGoalMarker(@[]).seen)
+  # Full sequence in one turn, counted step by step. The rule being pinned is
+  # "a trim never costs a block; every compaction that drops the block costs
+  # exactly one baseline" — the case the e2e suite cannot reach deterministically.
+  var projection: seq[JsonNode] = @[]
+  var appends = 0
+  var baselineCount = 0
+
+  # 1. first appearance, no history reduced
+  var d1 = goalBlockDecision(projection, false, "A")
+  if d1.owed:
+    projection.add marker(1, "A", "changed")
+    inc appends
+
+  # 2. trim: canonical history survives, so the block is still there
+  let d2 = goalBlockDecision(projection, true, "A")
+  check("a trim that keeps the block appends nothing", not d2.owed, $d2)
+
+  # 3. compaction: the lossy span (block included) is replaced by a checkpoint
+  projection.setLen(0)
+  var d3 = goalBlockDecision(projection, true, "A")
+  check("the first compaction after a trim owes one baseline",
+        d3.owed and d3.baseline, $d3)
+  if d3.owed:
+    projection.add marker(1, "A", "base")
+    inc appends
+    inc baselineCount
+
+  # 4. a second trim in the SAME turn
+  let d4 = goalBlockDecision(projection, true, "A")
+  check("the trim after that compaction adds nothing", not d4.owed, $d4)
+
+  # 5. a second compaction in the same turn drops the block again
+  projection.setLen(0)
+  var d5 = goalBlockDecision(projection, true, "A")
+  check("the second compaction owes exactly one more baseline",
+        d5.owed and d5.baseline, $d5)
+  if d5.owed:
+    projection.add marker(1, "A", "base")
+    inc appends
+    inc baselineCount
+
+  check("a trim never adds a block", appends == 1 + baselineCount,
+        "appends=" & $appends & " baselines=" & $baselineCount)
+  check("two compactions produced two baselines and no duplicate block",
+        baselineCount == 2 and projection.len == 1, "projection=" & $projection)
+
   report("GOAL RECORD UNIT")
 
 main()
