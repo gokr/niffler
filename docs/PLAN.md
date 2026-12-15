@@ -59,6 +59,15 @@ remain open; see [INSTALL-SIMPLIFICATION.md](INSTALL-SIMPLIFICATION.md).
    is network permission as its own policy and Seatbelt on real Mac hardware.
    Worktree allocation and writer liveness remain separate gaps. Scope the
    release from verified results, not the week estimates in an older schedule.
+4. **The pre-tool steering gate landed (issue #146).** The `hooks` component
+   now carries a policy file whose `preToolUse` hooks `deny`, `ask` or `allow`
+   a dispatch; core's gate asks once per dispatch, folds `deny > ask > allow`
+   and keeps the human approval gate last, with strict hooks failing closed
+   and non-strict hooks failing open. Remaining hook work is explicit and
+   unscheduled: argument-rewriting verdicts (they change the canonical args
+   digest, so they need their own design) and the non-`preToolUse` lifecycle
+   events (`postTool`, `userPromptSubmit`, `sessionStart`, `sessionEnd`,
+   `stop`), which the observe-only taps still cover.
 
 ## Bus ownership hardening
 

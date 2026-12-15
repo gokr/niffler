@@ -243,11 +243,15 @@ in the manual and active plan.
 
 ### Ecosystem, process and remote
 
-- **Hooks with veto** — pre-tool-use block/ask inside the dispatch gate
-  ([OPENHANDS.md](OPENHANDS.md) §3.5,
-  [PI_FEATURE_SCAN.md](PI_FEATURE_SCAN.md) §4,
-  [CODEWHALE.md](CODEWHALE.md) #9 remainder,
-  [REASONIX.md](REASONIX.md) #19).
+- ~~**Hooks with veto**~~ — SHIPPED as the pre-tool policy seam: the `hooks`
+  component registers `hooks_preflight` when `NIF_HOOKS_POLICY` is set, and
+  core's dispatch gate asks it once per dispatch, folding `deny > ask > allow`
+  with strict fail-closed semantics (issue #146, [OPENHANDS.md](OPENHANDS.md)
+  §3.5, [REASONIX.md](REASONIX.md) #19). Remaining borrow: argument-rewriting
+  verdicts, which need their own design because they change the canonical args
+  digest; the rest of the lifecycle events (`postTool`, `userPromptSubmit`,
+  `sessionStart`, `sessionEnd`, `stop`) are not implemented — observe-only
+  taps remain the way to see them.
 - **Tool-surface lifecycle** — replay aliases + run checkpoints
   ([CODEWHALE.md](CODEWHALE.md) #5,
   [PI_FEATURE_SCAN.md](PI_FEATURE_SCAN.md) §2.1).

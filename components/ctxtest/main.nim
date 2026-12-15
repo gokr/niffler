@@ -77,6 +77,14 @@ comp.tool(%*{"hidden": true}):
       sleep(8000)
       return %*{"content": "human-turn-done"}
     if sessionId.startsWith("agent-"):
+      # hook steering (t_hooks_veto): a child whose task carries the marker
+      # runs the command the operator's policy forbids, so the test can prove
+      # a delegated child meets the SAME gate as its parent.
+      if messages != nil and ($messages).contains("HOOK_RM"):
+        case stage
+        of 0: return toolCall("hookrm", "bash",
+                    %*{"command": "rm -rf /tmp/hook-child-target"})
+        else: return %*{"content": "hook-child-done"}
       # forced LLM failure: a task carrying the marker makes the child's
       # chat raise — the runner turns that into a turnError, and agent_run
       # must report it as a failure, not a successful text reply
@@ -208,6 +216,12 @@ comp.tool(%*{"hidden": true}):
         r = %*{"content": "agent-turn-done"}
       r["model"] = %"echo-model"
       return r
+    if sessionId == "agt-hookparent":
+      # t_hooks_veto: delegate a child that runs the forbidden command.
+      if stage == 0:
+        return toolCall("t1", "agent_run",
+                        %*{"task": "HOOK_RM then report"})
+      return %*{"content": "hook-parent-done"}
     if sessionId == "agt-inherit" or sessionId == "agt-inherit-grant":
       # Each of these parents spawns a child on its FIRST turn only. A test that
       # wants a second spawn uses a second session id rather than a second turn:

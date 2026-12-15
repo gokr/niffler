@@ -8,6 +8,41 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Hooks can now steer a call, not just observe one** (issue #146). The
+  `hooks` component gained a `preToolUse` policy file (`NIF_HOOKS_POLICY`)
+  whose declarative entries `deny`, `ask` or `allow` a tool call **before it
+  runs**, closing the gap the observe-only design deliberately left: until now
+  the only declarative interventions were the frozen `x-harness.approval`
+  flag and the user watching, so an operator could not say *"never run `rm
+  -rf` here"* or *"ask before editing `vendor/`"*. Core's dispatch gate asks
+  the component once per dispatch, before the human approval gate, and folds
+  the verdicts `deny > ask > allow`. Execution stays in the component (plain
+  process, payload on stdin, the existing hook contract); core imports no
+  component code and never runs a hook. `deny` returns
+  `[E_HOOK_DENIED] <reason>`, marked as a *policy* denial rather than an
+  approval decline, and the target component never sees the call; `ask` reuses
+  the existing approval transport (directed request, broadcast fallback,
+  timeout, deny-when-no-human-is-reachable) with the hook's reason attached, so
+  a hook ask never becomes a second prompt; `allow` grants nothing — a tool
+  declaring `x-harness.approval: "always"` still asks, and
+  `NIF_AUTO_APPROVE=1` skips the prompt but not a `deny`. A `strict` hook that
+  times out, exits non-zero or emits a malformed verdict fails **closed**; the
+  same hook without `strict` fails **open** with the warning on the audit
+  event. Hook effects are append-only history (`ev.hook.execution`) and never
+  a `reset:*` prefix rebuild. With no policy configured the preflight tool is
+  not registered at all, so the gate finds nothing and the dispatch path is
+  byte-for-byte the old one — no probe, no timeout. Two boundaries are stated
+  rather than implied: `catalog` is exempt (it is read-only introspection and
+  a session runner bootstraps its tool catalog through it — gating it would
+  turn a policy failure into a brick), and a policy is a property of a running
+  component, so a killed `hooks` component returns dispatch to today's
+  behavior exactly like a missing `memory` component; the agent cannot do that
+  to itself, because `spawn`/`kill`/`remove`/`conversation_delete` traverse
+  the same gate and already require a human.
+
+
+### Added
+
 - **Memory's write side is no longer left entirely to the model's
   initiative.** Recall was automatic; `memory_remember` is only ever called if
   the model thinks to call it, so everything downstream — search, injected

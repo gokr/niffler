@@ -8,9 +8,18 @@ which is what keeps it argv-safe. Output of a failing hook
 goes to the supervisor log (`var/logs/hooks.log`); a failing hook never
 affects the harness.
 
-This is the observe-only subset of CodeWhale's hooks
-(docs/research/CODEWHALE.md): no steering/veto — Niffler's approval gate is
-in core dispatch, and hook-based veto would be a separate design.
+There are two halves, and both are this component:
+
+- the **observe** half below — run a shell command when a bus event fires;
+- the **steering** half — a `preToolUse` policy file whose hooks can `deny`,
+  `ask` or `allow` a tool call before it runs (issue #146). Core's dispatch
+  gate is the only enforcer: it asks this component once per dispatch, and a
+  hook can veto or defer to a human but never grant (see docs/MANUAL.md
+  "Steering: pre-tool policy" for the policy shape and fail-open/fail-closed
+  defaults, and docs/WIRE.md "Hook preflight" for the wire contract).
+
+The observe half remains deliberately unable to affect the harness: a failing
+observer hook never changes a turn.
 
 ## Configure
 

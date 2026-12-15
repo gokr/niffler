@@ -2520,6 +2520,104 @@ component with `NIF_HOOKS_EV_SESSION_TURN`, publishes an
 `ev.session.<id>.turn` and checks that the decoded payload reached the hook's
 stdin.
 
+### Steering: pre-tool policy (`NIF_HOOKS_POLICY`)
+
+The observer is half the component. The other half is a **policy file** whose
+`preToolUse` hooks can `deny`, `ask` or `allow` a tool call *before* it runs.
+Point `NIF_HOOKS_POLICY` at a JSON file and core's dispatch gate asks the
+hooks component once per dispatch, before the ordinary approval gate:
+
+```json
+{
+  "hooks": [
+    {"id": "no-rm-rf", "event": "preToolUse",
+     "match": {"tool": "bash", "command": "*rm -rf*"},
+     "action": "deny", "reason": "rm -rf is not allowed in this workspace"},
+    {"id": "ask-vendor-writes", "event": "preToolUse",
+     "match": {"tool": "edit", "paths": ["vendor/*"]},
+     "action": "ask", "reason": "editing vendored code needs a human"},
+    {"id": "format-on-write", "event": "preToolUse",
+     "match": {"tool": "write", "paths": ["*.nim"]},
+     "command": "scripts/policy-format-check", "timeoutMs": 2000,
+     "strict": false}
+  ]
+}
+```
+
+**What a hook can and cannot do**
+
+- `deny` stops the call before it reaches the component (no approval prompt is
+  shown) and the model sees `[E_HOOK_DENIED]` with the hook's reason — marked
+  as a *policy* denial, so it is distinguishable from a human declining.
+- `ask` goes through the **existing** approval transport: a directed request
+  to the interactive client driving the turn, the broadcast fallback, the
+  normal timeout, and deny-when-no-human-is-reachable. The hook's `reason`
+  rides the request so the human sees why the gate fired.
+- `allow` is the ordinary path. It is **not** a grant: a tool whose schema
+  declares `x-harness.approval: "always"` still asks, and
+  `NIF_AUTO_APPROVE=1` skips the prompt but never a hook `deny`.
+- The fold across hooks is `deny > ask > allow` and order-independent. Hooks
+  run before the human gate because they are cheap and deterministic: a veto
+  never reaches a human.
+
+**Fail-open by default, fail-closed when you say so.** A `strict: true` hook
+that times out, exits non-zero, or prints something that is not
+`{"verdict":"deny|ask|allow"}` **denies** with a reason. The same hook
+without `strict` warns and allows (the warning is on the audit event, not in
+the prompt). The whole preflight runs inside a bounded budget —
+`NIF_HOOKS_GATE_TIMEOUT_MS` (default 2000, clamped 200..10000) — so a hanging
+hook cannot extend a turn beyond it.
+
+**Matching.** `tool` and `command` are globs (`*`, `?`); `paths` matches any
+declared write path; `args` matches named string argument fields; `effect`
+narrows to `read`/`write`. A hook that does not match is not executed at all
+— a policy file must never spawn a shell for every tool call the harness
+makes.
+
+Every dispatch path asks the gate: the ordinary serial call, a parallel wave
+(one preflight per item before the wave fires), a core tool (`spawn`, `kill`,
+`conversation_delete`, …) and a client `invoke`. So a denied wave item's
+target never receives it while its sibling and the serial call after it still
+run, and a policy can deny the very core calls that would remove it. The one
+exemption is `catalog`, for the bootstrap reason below.
+
+Two honest limits. First, a hook command must **not call back into the
+harness** (a `niffler-cli` invocation, say): that dispatch is a new call, so
+the gate runs the same policy again and the hooks nest until the gate budget
+expires. Hooks are the operator's own shell code, so the fix is to keep them
+local (check a path, grep a file, ask a local service). Second, a policy is a
+property of a *running* component, like every optional capability: if the
+`hooks` component is killed, the policy is gone and dispatch returns to
+today's behavior, exactly as a missing `memory` component costs recall. That
+is not a hole the model can use — `spawn`, `kill`, `remove` and
+`conversation_delete` go through this same gate and already need a human, so a
+policy can deny the very calls that would remove it (the test suite pins
+that). An operator with a shell can always edit the file; the gate protects
+against the agent's choices, not the operator's.
+
+Core's own `catalog` tool is exempt from the gate. It is read-only
+introspection, and it is also how a session runner bootstraps its tool
+catalog — gating it would turn a policy failure into "every tool is
+unavailable", which is a brick, not a refusal. The tools the catalog leads to
+remain gated.
+
+**Nothing configured costs nothing.** With `NIF_HOOKS_POLICY` unset the
+`hooks_preflight` tool is not even registered, so the dispatch gate finds
+nothing in the catalog and returns without a bus call.
+
+Every evaluated hook emits an append-only `ev.hook.execution` event
+`{hookId, event, tool, component, sessionId, turnId, callId, matched,
+verdict, reason, ok, ranProcess, strict, durationMs, ts}`, so a UI or
+observer can render what a hook did and why. It is history, never the frozen
+prefix.
+
+`make test-hookpolicy-unit` (`tests/t_hookpolicy_unit.nim`) pins the pure
+policy contract — matching, parsing, the fold, static outcomes. `make
+test-hooks-veto` (`tests/t_hooks_veto.nim`) is the end-to-end suite: deny,
+the approval-transport ask, allow-still-prompts, `NIF_AUTO_APPROVE`, strict
+fail-closed vs non-strict fail-open, the fold, and the frozen prefix
+unchanged by a denial.
+
 ## Fetch
 
 The `fetch` component is the web access tool (a port of the old niffler
