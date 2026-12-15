@@ -1284,7 +1284,7 @@ git worktree 是同一仓库的第二个检出。Niffler 把它当作一等公�
 （`agent-…` 仍是受监督子代理的前缀），既有 id 不会被重命名。
 
 `session_info` 向前报告 `origin`，向后报告去重后的 `descendants` 列表
-（`{sessionId, supervised, origin?, fork?, closed?}`），所以"这次探索产生了什么？"
+（`{sessionId, supervised, origin?, fork?, branch?, closed?}`），所以"这次探索产生了什么？"
 从起点出发只需一次调用。
 
 成功合并后，发起合并会话的 origin 会收到持久的 `worktreemerge` 记录（来源、工作树、
@@ -2017,6 +2017,8 @@ agent_run / agent_spawn {agent:"reviewer", task:…}。显式参数（包括空�
 及存储文档仍兼容。匹配的 TUI 已支持 /agent、/toolset，新选择仅用于新对话；/profile 保留兼容。
 
 ### Core tools
+
+`session_branch` 是仅供客户端使用的隐藏工具。例如 `cli call session_branch '{"sessionId":"conv-example","from":3}'` 会在同一工作区创建独立的根对话，复制前三个已完成回合，不调用模型、不修改源对话或文件。`from` 也可以是回合结束消息的 ID，省略时使用最近完成的回合。回合中途的切点会返回 `branch-boundary-invalid`。新对话首次打开时自行冻结提示和工具集。通过 `session_info` 的 `origin` 和 `branch` 查看来源。
 
 `discover` 和 `invoke` 是每个新会话中的直接核心工具。`profile` 是一个按需核心工具，用于管理命名工具配置文件；`session.profile` 在会话首次创建时选择一个。Web UI 或 TUI 中的 `/profile` 设置 `/new` 使用的客户端默认值。
 `session_info`（onDemand）汇总一个会话（头部字段、

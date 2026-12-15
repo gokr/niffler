@@ -42,9 +42,13 @@ in the manual and active plan.
 - **Skip-atomic edit batches** — all-or-nothing multi-edit plans with
   explicit `tool-skip-output` records
   ([OCTOFRIEND-STEAL.md](OCTOFRIEND-STEAL.md) "Smaller items").
-- **Checkpoints & rewind** — sidecar checkpoints over `edit`/`bash` with core
-  rewind surfaces and a tool-run durability ledger. `undo_last_edit` is
-  single-level per file, not a per-turn checkpoint
+- **Checkpoints & rewind** — the CONVERSATION half shipped (`session_branch`,
+  issue #67: branch at a completed-turn boundary, one cut shared with the
+  forks in `sdk/niffler/forkcut`). Still open is the WORKSPACE half (issue
+  #39): per-turn snapshots over `edit`/`bash` with restore and conflict
+  detection — `undo_last_edit` is single-level per file, not a per-turn
+  checkpoint. Scope agreed: the git-backed slice first (shadow refs, HEAD and
+  index untouched), the non-git file-copy fallback deferred
   ([REASONIX.md](REASONIX.md) #4, #12).
 
 ### Context, memory and payloads

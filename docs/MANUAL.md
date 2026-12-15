@@ -3049,8 +3049,27 @@ receive a normal `conv-…` session id (`agent-…` stays the supervised-subagen
 prefix), and existing ids are not renamed.
 
 `session_info` reports `origin` forward and a deduplicated `descendants` list
-backward (`{sessionId, supervised, origin?, fork?, closed?}`), so "what came of
-this exploration?" is one call from where it started.
+backward (`{sessionId, supervised, origin?, fork?, branch?, closed?}`), so
+"what came of this exploration?" is one call from where it started.
+
+**Branching a conversation (`session_branch`).** The conversation half of turn
+recovery: from a source conversation and a completed-turn boundary, create a
+NEW root conversation whose history is the balanced prefix up to that turn — a
+copy of already-persisted records, no model call, no token spend. The cut is
+the fork cut (one implementation, `sdk/niffler/forkcut`): `from` is a 1-based
+completed-turn ordinal or a message id that ENDS a completed turn, omitted for
+the newest completed turn; a boundary inside the in-flight turn is refused with
+`branch-boundary-invalid`, never clamped, and a source with no completed turn
+fails closed (`no-completed-turn`). The derived conversation is a first-class
+root (listed, resumable, turn-serving, branchable again) and carries
+`sessionmeta.origin` (`reason: "branch"`) plus `sessionmeta.branch`
+(`{source, uptoId, copied, skipped}`), both reported by `session_info`. It is
+born cold — its own frozen prompt and toolset resolve on the first call, and
+the source's `<sessionId>:tools` snapshot and compaction checkpoints are not
+copied. For example, `cli call session_branch '{"sessionId":"conv-example","from":3,"title":"Retry"}'`
+returns a new `sessionId` to open. It stays in the source workspace and does
+not change files. Set `model`, `provider`, `thinking` or `toolset` (`profile`)
+to choose different settings for the new conversation.
 
 After a successful merge, the merging conversation's origin receives a durable
 `worktreemerge` record (source, worktree, branch, commit, files, target branch).
@@ -4298,7 +4317,12 @@ reports the selected agent, persona and toolset names.
 ### Core tools
 
 `discover` and `invoke` are direct core tools in every new conversation. `toolset` is an on-demand core tool for managing named selector lists; `session.toolset` selects one at birth. The legacy `profile` tool and `/profile` in released clients remain compatible; matching TUI clients offer `/agent` and `/toolset` pickers for new conversations.
-`session_info` (onDemand) summarizes a conversation (header fields,
+`session_branch` (hidden, client-only) creates a new root conversation from
+a completed-turn boundary of a source conversation — the human's "rewind to a
+good turn and retry" without re-explaining context. It is hidden because the
+decision belongs to the human: a model never sees it through `discover` or
+`invoke`. `session_info` (onDemand)
+summarizes a conversation (header fields,
 per-role message counts, cumulative completion tokens); `prompt_preview`
 (onDemand) shows composed-request provenance — where the system prompt came
 from, how many project context files feed it, the frozen direct tool names

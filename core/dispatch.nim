@@ -16,6 +16,7 @@ import ../sdk/niffler/canonicaljson
 import ../sdk/niffler/sandboxpolicy
 import ../sdk/niffler/costmeter
 import ../sdk/niffler/procutil
+import ../sdk/niffler/forkcut
 import approval
 import catalog
 import compaction
@@ -1069,6 +1070,96 @@ proc enforceHookGate*(ct: CoreTools, tool, component, effect: string,
 proc consumeHookAskGrant*(tool: string, args: JsonNode): bool
 proc clearHookAskGrant*()
 
+# --- session_branch (issue #67) -------------------------------------------
+# A human's "branch this conversation at this completed turn": a NEW root
+# conversation whose history is the balanced replay-valid prefix up to that
+# boundary. Reuses the agent component's fork cut (sdk/niffler/forkcut is the
+# single implementation) and the same store-ownership exception: the copy
+# happens before the derived conversation's runner exists, so there is no
+# concurrent writer for its id.
+#
+# Why this is core and not a component: branching is a client/human operation
+# on core-owned records, the same authorization path that may call `session`
+# today — it must not need a parent conversation, an agent job, or depth
+# authorization. The model-facing fork (`agent_spawn {fork}`) and the hidden
+# peer fork (`agent_fork`) stay where they are.
+
+proc sessionBranch(ct: CoreTools, args: JsonNode): JsonNode =
+  ## Use a completed boundary to start an independent conversation. Only the
+  ## client chooses this cut; the model's delegation path stays supervised.
+  let source = args{"sessionId"}.getStr("").strip()
+  if source.len == 0:
+    return %*{"error": "session_branch needs sessionId", "code": "bad-request"}
+  let header = ct.storeGetItem("conversation", source).value
+  # Select and copy the SAME read. A second list could race source deletion
+  # or replacement, leaving validated indices pointing into another log.
+  let items = ct.storeListAll("message", source & ":")
+  if items.len == 0 and header == nil:
+    return %*{"error": "no conversation '" & source & "'", "code": "no-such-conversation"}
+  var values: seq[JsonNode]
+  for item in items:
+    let value = item{"value"}
+    if value == nil or value.kind != JObject or item{"id"}.getStr("").len == 0 or
+        value{"conversationId"}.getStr(source) != source:
+      return %*{"error": "invalid source transcript", "code": "branch-source-invalid"}
+    values.add value
+  let blocks = forkBlocks(values)
+  if blocks.len == 0:
+    return %*{"error": "nothing to branch: no completed turn", "code": "no-completed-turn"}
+  let boundary = args{"from"}
+  var turns = blocks.len
+  if boundary != nil:
+    turns = boundary.getInt(0)
+    if boundary.kind == JString:
+      for i, span in blocks:
+        if items[span.stop - 1]{"id"}.getStr("") == boundary.getStr():
+          turns = i + 1
+          break
+    if turns < 1 or turns > blocks.len:
+      return %*{"code": "branch-boundary-invalid",
+        "error": "from must name a completed turn (1.." & $blocks.len &
+                 ") or its final assistant message id"}
+  let upto = items[blocks[turns - 1].stop - 1]{"id"}.getStr()
+  let requested = args{"cwd"}.getStr("").strip()
+  let inherited = header{"cwd"}.getStr("").strip()
+  let cwd = normalizeRoot(if inherited.len == 0: ct.root else: inherited)
+  if not dirExists(cwd) or (requested.len > 0 and normalizeRoot(
+      if requested.isAbsolute: requested else: ct.root / requested) != cwd):
+    return %*{"code": "bad-request", "error": "branch requires the source workspace"}
+  let thinking = args{"thinking"}.getStr(header{"thinkingEffort"}.getStr(""))
+  if thinking notin ["", "none", "minimal", "low", "medium", "high", "xhigh", "max"]:
+    return %*{"code": "bad-request", "error": "invalid thinking effort"}
+  let profile = args{"toolset"}.getStr(args{"profile"}.getStr("")).strip()
+  if profile.len > 0 and ct.storeGetItem("toolset", profile).value == nil and
+      ct.storeGetItem("profile", profile).value == nil:
+    return %*{"code": "bad-request", "error": "unknown toolset: " & profile}
+  let child = "conv-" & newId()
+  let plan = copyPlan(values, blocks[0 ..< turns], child)
+  let origin = %*{"session": source, "atSeq": upto, "reason": "branch"}
+  let cut = %*{"source": source, "uptoId": upto, "copied": plan.records.len,
+               "copiedTurns": turns, "skipped": plan.skipped}
+  let title = args{"title"}.getStr(header{"title"}.getStr(""))
+  let provider = args{"provider"}.getStr(header{"providerOverride"}.getStr(""))
+  let model = args{"model"}.getStr(if args{"provider"} != nil: ""
+                                   else: header{"modelOverride"}.getStr(""))
+  var seed = %*{"title": title, "providerOverride": provider, "modelOverride": model,
+                "thinkingEffort": thinking, "createdAt": epochTime(),
+                "cwd": cwd, "cwdPinned": true, "messageCount": plan.records.len}
+  if args{"profile"} != nil or args{"toolset"} != nil:
+    seed["branchToolset"] = %profile
+  # Fork ownership exception: one create-only seed before the new id has a
+  # runner. Publish the discoverable header LAST. A missing acknowledgement
+  # is ambiguous, so never overwrite or roll back a possibly live session.
+  for i, rec in plan.records:
+    discard ct.storePutRev("message", child & ":" & align($(i + 1), 6, '0'),
+                           rec, expectRev = -1)
+  discard ct.storePutRev("sessionmeta", child, %*{"origin": origin, "branch": cut},
+                         expectRev = -1)
+  discard ct.storePutRev("conversation", child, seed, expectRev = -1)
+  %*{"ok": true, "sessionId": child, "cwd": cwd, "title": title,
+     "provenance": {"source": source, "uptoId": upto, "copiedTurns": turns,
+                    "copiedMessages": plan.records.len, "skipped": plan.skipped}}
+
 proc handleCoreTool*(ct: CoreTools, tool: string, args: JsonNode): JsonNode =
   # A direct core-tool call (not via dispatchToolCall) starts a fresh gate
   # context, so a stale hook-ask grant cannot leak into it.
@@ -1101,6 +1192,10 @@ proc handleCoreTool*(ct: CoreTools, tool: string, args: JsonNode): JsonNode =
     elif not ct.approval.ask(tool, args):
       return %*{"error": "approval denied for " & tool}
   case tool
+  of "session_branch":
+    try: return ct.sessionBranch(args)
+    except CatchableError as e:
+      return %*{"code": "store-unreachable", "error": "branch not confirmed: " & e.msg}
   of "core_config":
     ## Core's own declared configuration domain (see coreConfigOp). Hidden
     ## infrastructure: `config` is its only caller.
@@ -1779,6 +1874,12 @@ proc handleCoreTool*(ct: CoreTools, tool: string, args: JsonNode): JsonNode =
       if meta.value != nil and meta.value{"fork"} != nil:
         # fork provenance (P1.4): where this conversation's history came from
         info["fork"] = meta.value{"fork"}
+      if meta.value != nil and meta.value{"branch"} != nil:
+        # branch provenance (issue #67): the completed-turn cut this
+        # conversation was derived from. `origin` above carries the same
+        # source/atSeq in the shared vocabulary; `branch` adds the counts a
+        # UI shows ("branched at turn 3, 12 messages copied").
+        info["branch"] = meta.value{"branch"}
       if meta.value != nil:
         # lineage enrichment (P4.12): the activation ledger and retirement
         # state live in the caller's own record
@@ -1854,7 +1955,7 @@ proc handleCoreTool*(ct: CoreTools, tool: string, args: JsonNode): JsonNode =
         if supervised or value{"origin"}{"session"}.getStr("") == sessionId:
           var descendant = %*{"sessionId": item{"id"}.getStr(""),
                               "supervised": supervised}
-          for field in ["origin", "fork", "closed"]:
+          for field in ["origin", "fork", "branch", "closed"]:
             if value{field} != nil: descendant[field] = value[field]
           descendants.add descendant
       info["descendants"] = descendants
@@ -2183,8 +2284,14 @@ proc pumpCoreWhileBusy*(ct: CoreTools) =
               else:
                 ct.handleCoreTool(env.tool, env.args)
       if r{"error"} != nil:
-        raise newException(ValueError, r{"error"}.getStr("core tool error"))
-      resp = resultEnvelope(env.id, r)
+        # Keep a structured refusal CODE on the envelope (branch-boundary-
+        # invalid, no-completed-turn, E_HOOK_DENIED, …): a client routes on
+        # the code, and flattening to "boom" hides it.
+        let code = r{"code"}.getStr("")
+        resp = errorEnvelope(env.id, (if code.len > 0: code else: "boom"),
+                             r{"error"}.getStr("core tool error"))
+      else:
+        resp = resultEnvelope(env.id, r)
     except CatchableError as e:
       resp = errorEnvelope(env.id, "boom", e.msg)
     ct.nc.publish(reply, resp.encode())
@@ -3849,7 +3956,8 @@ proc dispatchToolCall*(ct: CoreTools, tool: string, args: JsonNode,
               "session_info", "conversation_list", "activity_list",
               "prompt_preview", "context_status",
               "doctor", "ui", "admission_get", "sandbox_inherit",
-              "conversation_delete", "toolset", "profile", "core_config"] and
+              "conversation_delete", "toolset", "profile", "core_config",
+              "session_branch"] and
       not ct.runner:
     let r = ct.handleCoreTool(tool, args)
     if r{"error"} != nil:

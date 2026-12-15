@@ -8,6 +8,29 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`session_branch` — rewind a conversation to a completed turn** (issue #67).
+  From a source conversation and a turn boundary, create a NEW root
+  conversation whose history is the replay-valid prefix up to that turn: a
+  copy of already-persisted records, no model call, no token spend. It is the
+  conversation half of turn recovery (the workspace half is #39), and it
+  completes the "rewind" pair with the existing forks: `from` is a 1-based
+  completed-turn ordinal or a message id that ends a completed turn, omitted
+  for the newest one; a boundary inside the in-flight or unbalanced turn is
+  refused with code `branch-boundary-invalid` (never clamped), and a source
+  with no completed turn fails closed (`no-completed-turn`). The cut is the
+  fork cut — one implementation, `sdk/niffler/forkcut`, now shared with
+  `agent_spawn {fork}` and `agent_fork`, so a branch and a fork can never
+  disagree about where a history may be copied safely. The derived
+  conversation is a first-class root (listed, resumable, turn-serving,
+  branchable again), carries durable provenance in `sessionmeta.origin`
+  (`reason: "branch"`) and `sessionmeta.branch` (both reported by
+  `session_info` and in its `descendants` readback), and is born cold: its own
+  frozen prompt and toolset resolve on the first call, while the source's
+  `<sessionId>:tools` snapshot and compaction checkpoints are not copied.
+  Refusals now carry their named code onto the wire envelope (a core tool's
+  `code` is no longer flattened into `boom`), so clients can route on
+  `branch-boundary-invalid` instead of parsing prose. Tested in
+  `tests/t_branch.nim`.
 - **Hooks can now steer a call, not just observe one** (issue #146). The
   `hooks` component gained a `preToolUse` policy file (`NIF_HOOKS_POLICY`)
   whose declarative entries `deny`, `ask` or `allow` a tool call **before it

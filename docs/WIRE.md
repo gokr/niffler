@@ -1531,8 +1531,65 @@ authority is worktree retirement — a peer fork may remove only the exact tree
 its `origin.worktree` recorded creating, and core verifies that lineage from the
 store, never from a tool argument. `session_info` reports `origin` forward and a
 deduplicated `descendants` array backward
-(`{sessionId,supervised,origin?,fork?,closed?}`). `children` retains its
+(`{sessionId,supervised,origin?,fork?,branch?,closed?}`). `children` retains its
 supervision-only meaning.
+
+## Branching a conversation (session_branch)
+
+Hidden core tool `session_branch {sessionId, from?, title?, cwd?, profile?}`
+creates a NEW root conversation whose history is the replay-valid prefix of
+the source up to a completed-turn boundary — no model call, no token spend. It
+is the conversation half of turn recovery (the workspace half is checkpoints,
+#39): try an approach, rewind the conversation, try another.
+
+It is HIDDEN, on purpose: the human/client path over `svc.core.call` (the same
+one that may call `session`), not a model tool. Branching rewinds a
+conversation and mints a new root one, which is the human's decision about
+their own history; a model reaches tools through `discover`/`invoke`, which
+refuse hidden tools, and a nested call refuses them too. `agent_spawn {fork}` remains the supervised model path. `agent_fork` is also
+client-only.
+
+The source workspace must exist; `cwd` may confirm it, not move the copy.
+`provider`, `model` and `thinking` override the source's selection, not the
+last response's echo. A new provider clears an unspecified model. `toolset`
+(alias `profile`) selects the new root's own toolset, resolved on first open.
+The reply includes `sessionId`, `title`, `cwd` and
+`provenance: {source, uptoId, copiedTurns, copiedMessages, skipped}`.
+
+The cut is the **fork cut**, and it is one implementation (`sdk/niffler/forkcut`)
+shared with `agent_spawn {fork}` and `agent_fork`: a completed turn opens at a
+user record and closes at an assistant record with no `tool_calls`. `from` is
+either a 1-based completed-turn ordinal or a message id that ENDS a completed
+turn; omitted means the newest completed turn. A boundary inside the in-flight
+or unbalanced turn — or a message id that is not a block end — is REFUSED with
+code `branch-boundary-invalid`; it is never clamped. A source with no
+completed turn (`no-completed-turn`), or an id no conversation owns
+(`no-such-conversation`), fails closed: no empty derived conversation is ever
+reported as success. The store being unreadable is `store-unreachable`.
+
+The derived conversation is a first-class root: it appears in conversation
+lists, resumes from the store, serves turns, and can itself be branched. It is
+NOT an `agentjob` child and needs no parent authorization. What it copies: every record of
+every kept block, under dense child-side ids (`<child>:000001`, …), with
+per-message `usage` dropped (`sdk/niffler/forkcut.copyPlan`) and
+`summary`/`error` roles skipped. `conversationId` is rewritten; everything else
+is preserved so the replay is byte-faithful. The source's
+`<sessionId>:tools` snapshot is NOT copied, and neither are compaction
+checkpoints; the derived conversation resolves its OWN frozen prompt and
+toolset on its first call.
+
+Provenance is durable and reported: `sessionmeta.origin` uses the shared
+vocabulary (`{session, atSeq, reason:"branch"}`), `sessionmeta.branch` adds
+`{source, uptoId, copied, copiedTurns, skipped}`, and `session_info` reports both plus the
+`descendants` readback. The store-ownership exception is the one fork already
+documents: the copy is a one-time write for a session id that has no runner
+yet, so there is no concurrent writer and no lost-update window.
+
+Cache discipline: the derived conversation is born cold (its first request
+replays the inherited prefix uncached), and its own frozen prefix is
+byte-stable afterwards. Nothing volatile is spliced into the inherited head.
+
+## Worktree merge notifications
 
 After a successful `git_merge`, the caller's origin receives a durable
 `worktreemerge` outbox record containing the source, worktree, branch, commit,
