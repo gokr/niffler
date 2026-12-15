@@ -443,13 +443,21 @@ proc main() =
         break
     check("a child session was created", childId.len > 0, childId)
     var childText = ""
-    if childId.len > 0:
-      for i in 1 .. 12:
-        let m = call(nc, "store", "get",
-          %*{"kind": "message", "id": childId & ":" & align($i, 6, '0')},
-          10_000)
-        if m{"error"} != nil: break
-        childText.add m{"value"}{"content"}.getStr("")
+    # The child's runner writes its transcript during the delegated turn, so
+    # it should be there by the time agent_run returns — but under a loaded
+    # pool the parent's reply can arrive before the last store write is
+    # visible. Poll briefly rather than asserting on a race.
+    for attempt in 0 ..< 50:
+      childText = ""
+      if childId.len > 0:
+        for i in 1 .. 12:
+          let m = call(nc, "store", "get",
+            %*{"kind": "message", "id": childId & ":" & align($i, 6, '0')},
+            10_000)
+          if m{"error"} != nil: break
+          childText.add m{"value"}{"content"}.getStr("")
+      if childText.contains("E_HOOK_DENIED"): break
+      sleep(200)
     check("the delegated child is denied by the same policy",
           childText.contains("E_HOOK_DENIED") and
           childText.contains("rm -rf is forbidden"),
