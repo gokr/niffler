@@ -100,8 +100,8 @@ stopping"; [WIRE.md](WIRE.md) "Lifecycle".
   but registered component keeps its full timeout.
 - Core's own tools: `session` (hidden), `session_prepare`, `spawn`, `kill`,
   `remove`, `catalog`, `status`, `doctor`, `prompt_preview`, `session_info`,
-  `context_status`, `discover`, `invoke`, `profile`, `ui` (hidden),
-  `conversation_delete` (hidden, gated).
+  `context_status`, `conversation_list`, `discover`, `invoke`, `profile`, `ui`
+  (hidden), `conversation_delete` (hidden, gated).
 - Never-blocking core: session calls ride a private forwarding inbox, and
   mid-turn component calls (e.g. `spawn` inside `plugin_install`) are served
   from the dispatch idle slot; a second turn is refused with `busy` instead of
@@ -198,7 +198,9 @@ harnesses — plus [MANUAL.md](MANUAL.md) "Context window" and the design record
 - Canonical, append-only, immutable message history; oversized tool results
   promoted to spill documents.
 - `context_recall`: `full` / `match` / `search` modes over canonical messages,
-  spill bodies and the current checkpoint, with session-scoped search.
+  spill bodies and the current checkpoint, with session-scoped search by
+  default and an audited cross-conversation search (`scope: "all"`, results
+  naming the conversations they came from).
 - Cumulative prompt-cache reporting per turn and in the header, with the reset
   reasons (`prune`/`compact`/`trim`/`tools`) as the only attributable rebuilds.
 - Read-only `context_status` for stored context health — window,
