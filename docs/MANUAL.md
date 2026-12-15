@@ -104,7 +104,7 @@ A one-file index of every shipped capability (not a reference) is
 | `goal` | Nim | optional | the durable objective record (issue #52): one record per conversation (`<convId>:current`, with an append-only `<convId>:rev<6-digit>` history) holding `{version, objective, constraints[], acceptance[], status (active/paused/done/abandoned), revision, updatedAt, updatedBy}` — the authoritative copy of what a conversation was ASKED to do, declared rather than inferred. The runner appends it to the conversation as history (never the frozen prefix), restates it verbatim after a compaction or trim, and passes its raw objective to the compactor so a checkpoint cites it word-for-word instead of paraphrasing it; an abandoned record renders an explicit CLEARED notice. On-demand `goal_set`/`goal_update` (model declarations), `goal_status` (read) and approval-gated `goal_clear` (abandon), plus a hidden runner-only `goal_context`; a supplied `baseRevision` is compare-and-set for every writer, and a model may not overwrite a record a human corrected. Absent component means no record and compaction falls back to its previous phrasing — no turn fails |
 | `memory` | Nim | optional | durable fact memory, scoped per repository (see [Long-term memory](#long-term-memory)). Seven on-demand tools: `memory_remember` (one live fact per SUBJECT — re-remembering updates it and keeps the prior text as a revision), `memory_search` (local token-prefix ranking over the scope's records), `memory_get` (one record plus its revision trail), `memory_list`, `memory_forget` (archives a higher revision, never destroys; approval-gated), `memory_recall` (the bounded block) and `memory_scopes` (which scopes resolve here and where they live). Scope is keyed on the repository's PRIMARY root via `sdk/checkout.nim`, so a linked worktree shares its primary's memory rather than starting blank. Facts are appended to conversations through their own `svc.session.<id>.memory` lane — append-only history, never the frozen prefix — at a conversation's first turn and again after a compaction or trim. Every tool degrades to an empty result without a store; absent component means no memory and nothing else changes |
 | `conversation_list` (core) | — | discovery for the model: this harness's conversations, newest first, with title, start time, model and workspace, so "what has been worked on here?" has an answer from inside a conversation (search finds text; it cannot say which conversations exist). Paged by id cursor (`after`/`nextAfter`) because ids embed creation time and stay stable while a concurrent conversation is written — an offset would shift under the caller. `limit` 1–200, `workspace` filters by stored cwd, and a store page-cap hit reports `truncated` rather than a short list that looks complete |
-| `recall` | Nim | optional | on-demand `context_recall` resolver for canonical messages, full spill documents, and the current durable checkpoint — plus `mode: search`, a ranked search over the conversation's whole canonical history (trimmed/compacted-away messages included) through the store's search index, with a substring-grep fallback when the store cannot search; `scope: "all"` widens to every conversation but is refused for session calls (a cross-conversation disclosure — direct bus callers only, issue #51) |
+| `recall` | Nim | optional | on-demand `context_recall` resolver for canonical messages, full spill documents, and the current durable checkpoint — plus `mode: search`, a ranked search over the conversation's whole canonical history (trimmed/compacted-away messages included) through the store's search index, with a substring-grep fallback when the store cannot search; `scope` defaults to `"session"`, while `scope: "all"` widens to every conversation and names the conversations its hits came from (`conversations: [id, …]`, first-seen order) — a session call still may not label another conversation's text as its own (provenance refusal) |
 | `cli` | Nim | — | on-demand bus driver for scripts/CI (`catalog`/`wait`/`call`/`install`/`doctor-runtime`) and the headless turn driver (`run` — attach to a home or `--own` one, stream or `--quiet`, optional `--export` transcript) — a pure client that never publishes `reg.publish`, so it never appears in `catalog` and `cli wait cli` can never succeed |
 | `console` | Nim | — | on-demand bus viewer (renders every envelope on stdout) |
 | `observe` | Nim | optional | bounded live bus ring, listen/trace probes, safe capture export, and NATS monitoring (see [Observation and logs](#observation-and-logs)) — its twelve model-facing tools are on demand (plus the hidden `observe_config` owner tool) and none declares `x-harness.effect`, so the fabric batch host schedules even `observe_events`/`observe_logs` as writes |
@@ -1319,7 +1319,7 @@ losing it.
 
 ### How memory reaches the model
 
-Two mechanisms, each on a different seam:
+Three mechanisms, each on a different seam:
 
 - **Teaching** — one static line into the frozen prompt (`prompt_hint`),
   registered once. It never changes, so it is legal under the prefix
@@ -1331,6 +1331,16 @@ Two mechanisms, each on a different seam:
   turn and again after a compaction or trim — the moment the historical facts
   it summarized away are worth restoring — and not on every turn, because a
   fixed per-turn tax buys a benefit concentrated at two moments.
+- **Write-back review** — a checkpoint is the one moment the harness knows
+  something was learned, so after a compaction or trim core queues a bounded
+  review prompt (`memory_review_prompt`, rendered by the component and
+  `hidden`) as ordinary `role: user` history carrying a `memoryReview`
+  marker — append-only, never a prefix edit. It asks for judgement, not a
+  summary: which facts pass verified/durable/non-obvious/actionable, search
+  before writing a near-duplicate, and prefer *no write* to noise. One per
+  loss, at most one per 10 minutes; a missing or broken memory component
+  costs the nudge, never the turn, and a conversation that never compacts is
+  never prompted.
 
 `memory.autoRecall` (`birth` | `compaction` | `both` | `off`) and the two
 budgets are a declared config domain (`config_patch memory`).
@@ -1874,7 +1884,7 @@ separate replaceable component — [COMPACTION.md](COMPACTION.md)):
   checkpoints are never searched, their refs resolve them). Missing or
   corrupt projection refs fail explicitly instead of silently replaying an
   oversized span.
-- `context_recall {ref?, mode?, query?, session?, role?, offset?, limit?}` is
+- `context_recall {ref?, mode?, query?, session?, role?, scope?, offset?, limit?}` is
   the resolver behind those notices: `ref` is one `{source, id}` object or an
   array of them (`source` is `canonical`, `spill` or `checkpoint`), `mode: full`
   (the default) pages one document with `offset`/`limit` under a 256 KB
@@ -1882,10 +1892,11 @@ separate replaceable component — [COMPACTION.md](COMPACTION.md)):
   by `limit` lines only, with no byte ceiling, so a query matching one
   enormous single-line result returns that line whole — and
   `mode: search` greps the conversation for messages mentioning `query`
-  (`role` filters them; `session` picks the conversation to search — a
-  session-leased call may name only ITS OWN conversation, so a runner call
-  cannot read another conversation's history, while direct bus callers
-  keep unrestricted access) and returns bounded one-line hits whose `id`
+  (`role` filters them; `scope` defaults to `"session"` and `"all"` searches
+  every conversation, naming the ones the hits came from; `session` picks the
+  conversation to search — a session-leased call may name only ITS OWN
+  conversation, so naming another is a provenance refusal, while direct bus
+  callers may name any) and returns bounded one-line hits whose `id`
   can then be read back as a `canonical`
   ref. Defaults: 2000 lines, 50 matches, 20 hits; the tool is on demand and
   read-effect, and it is `runner`-exempt so subagents can always reach it.
