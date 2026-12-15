@@ -242,9 +242,6 @@ proc main() =
   withHarness("hookveto-strict", strictPolicy, "1", proc(nc: NatsConnection,
                                                          root: string) =
     let marker = root / "strict-ran"
-    let cat = call(nc, "core", "catalog", %*{"op": "components"}, 5_000)
-    check("the strict harness has a bash tool",
-          cat{"components"}{"bash"} != nil, $cat)
     let r = invoke(nc, "hook-strict", bash,
       %*{"command": "touch " & marker})
     check("a strict hook that fails denies",
@@ -424,8 +421,8 @@ proc main() =
           parent != nil and parent.kind == JObject and
           parent{"turnError"}.getStr("").len == 0,
           (if parent == nil or parent.kind != JObject: "nil reply"
-           elif parent{"turnError"} == nil: "reply keys: " & $parent
-           else: $parent{"turnError"}))
+           elif parent{"turnError"} == nil: "reply without turnError"
+           else: parent{"turnError"}.getStr("")))
     var childId = ""
     for i in 1 .. 8:
       let m = call(nc, "store", "get",

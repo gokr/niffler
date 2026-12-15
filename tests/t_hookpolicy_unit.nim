@@ -94,6 +94,26 @@ proc main() =
   refused = false
   try:
     discard parsePolicy(%*{"hooks": [
+      %*{"id": "same", "event": "preToolUse"},
+      %*{"id": "same", "event": "preToolUse"}]})
+  except ValueError: refused = true
+  check("duplicate hook ids are refused", refused)
+  refused = false
+  try:
+    let both = parsePolicy(%*{"hooks": [
+      %*{"id": "m", "event": "preToolUse", "match": {"tool": "bash"},
+         "action": "deny", "reason": "no"}]})
+    let outcomes = @[staticOutcome(both[0], call(tool = "bash"))]
+    let composed = evaluateStaticHooks(both, call(tool = "bash"), outcomes)
+    check("an executed outcome belongs to its own declaration",
+          composed.len == 1 and composed[0].matched and
+          composed[0].verdict == hvDeny, $composed)
+  except ValueError:
+    refused = true
+  check("an executed hook composes without an id collision", not refused)
+  refused = false
+  try:
+    discard parsePolicy(%*{"hooks": [
       %*{"event": "preToolUse", "match": {"paths": "not-an-array"}}]})
   except ValueError: refused = true
   check("a malformed match is refused", refused)

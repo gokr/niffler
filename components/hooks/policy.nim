@@ -14,7 +14,7 @@
 ## same trust level as the harness itself. A hook cannot widen permissions; it
 ## can only veto or route to the existing human gate.
 
-import std/[json, strutils, tables]
+import std/[json, tables]
 
 type
   HookAction* = enum
@@ -179,6 +179,10 @@ proc parsePolicy*(node: JsonNode; orderBase = 0): seq[HookPolicy] =
           raise newException(ValueError,
             "hook " & p.id & ": match.args must be an object")
         p.match.args = args
+    for existing in result:
+      if existing.id == p.id:
+        raise newException(ValueError,
+          "duplicate hook id '" & p.id & "'")
     result.add p
 
 proc foldVerdicts*(outcomes: seq[HookOutcome]):
@@ -250,13 +254,23 @@ proc matchingHooks*(hooks: seq[HookPolicy]; call: HookCall): seq[HookPolicy] =
 proc evaluateStaticHooks*(hooks: seq[HookPolicy]; call: HookCall;
                           outcomes: seq[HookOutcome]): seq[HookOutcome] =
   ## Compose the static/declared results with the executed ones, in declaration
-  ## order. `outcomes` holds one result per executed (matching) hook.
-  var byId = initTable[string, HookOutcome]()
-  for o in outcomes: byId[o.id] = o
+  ## order. `outcomes` holds one result per executed (matching) hook in the
+  ## same order.
+  var executed = 0
   for p in hooks:
     if p.event != "preToolUse": continue
-    if p.id in byId:
-      var o = byId[p.id]
+    if p.match.matches(call):
+      # Matching hooks are executed in declaration order, so consume their
+      # outcomes in that order rather than keying by id: two hooks may share a
+      # name only if the parser allowed it, and even then one hook's verdict
+      # must not be attributed to another.
+      if executed >= outcomes.len:
+        raise newException(ValueError,
+          "hook outcome count does not match the matching hooks")
+      var o = outcomes[executed]
+      inc executed
+      o.id = p.id
+      o.matched = true
       if o.ranProcess and not o.ok:
         # fail-closed only for explicitly strict hooks; the opposite default
         # of OpenHands' async hooks (docs/research/OPENHANDS.md §3.5).
