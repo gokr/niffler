@@ -1199,6 +1199,14 @@ type listModelsArgs struct {
 	Limit int   `json:"limit"`
 }
 
+// maxModelsListLimit bounds one models_list page. It was 500 — sized for the
+// models.dev baseline — but a provider's live catalog (an x-models-source
+// plugin like Opper publishes ~1,500 chat ids) does not fit in one 500-row
+// page, and a picker that asks for `limit: 500` silently loses every id after
+// the 500th (sorted order). The reply is still bounded by maxResultBytes,
+// which trims and reports `truncated: true` when it cannot fit the wire.
+const maxModelsListLimit = 5000
+
 func (c *catalogState) models(args listModelsArgs) ([]map[string]any, int) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -1206,8 +1214,8 @@ func (c *catalogState) models(args listModelsArgs) ([]map[string]any, int) {
 	if limit <= 0 {
 		limit = 50
 	}
-	if limit > 500 {
-		limit = 500
+	if limit > maxModelsListLimit {
+		limit = maxModelsListLimit
 	}
 	query := strings.ToLower(strings.TrimSpace(args.Query))
 	providerIDs := make([]string, 0, len(c.effective))

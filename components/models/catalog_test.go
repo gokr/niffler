@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 )
 
@@ -409,6 +410,45 @@ func TestSourcesFromRegistrationDiscoversEmbedSources(t *testing.T) {
 	}
 	if embed := kinds["fixture/embed-only#embed"]; !embed.Embed || embed.Priority != defaultSourceOrder {
 		t.Fatalf("embed-only source = %#v", embed)
+	}
+}
+
+// The models_list page used to be capped at 500 — sized for the models.dev
+// baseline — so a provider whose live catalog exceeds 500 ids (an Opper-sized
+// x-models-source patch) lost everything after the 500th sorted id; the TUI
+// picker asks for a single page and has no cursor. The cap is now
+// maxModelsListLimit; this pins both the ceiling and that request/schema agree.
+func TestModelsListLimitCoversALiveCatalog(t *testing.T) {
+	if maxModelsListLimit < 1500 {
+		t.Fatalf("maxModelsListLimit = %d, too small for a live catalog", maxModelsListLimit)
+	}
+	models := map[string]any{}
+	for i := 0; i < 650; i++ {
+		id := fmt.Sprintf("m-%04d", i)
+		models[id] = map[string]any{"id": id}
+	}
+	state := &catalogState{
+		base: map[string]any{"big": map[string]any{"id": "big", "models": models}},
+		sources:        make(map[string]modelSource),
+		patches:        make(map[string]map[string]any),
+		embedPatches:   make(map[string]map[string]any),
+		statuses:       make(map[string]sourceStatus),
+		embedEffective: map[string]any{},
+	}
+	state.effective = state.base
+	state.rebuildLocked()
+	// The old 500 cap would have dropped m-0500..m-0649; a 650-row page must
+	// hold all 650 and report the true total.
+	listed, total := state.models(listModelsArgs{Provider: "big", Limit: 650})
+	if total != 650 || len(listed) != 650 {
+		t.Fatalf("limit 650 returned %d of %d", len(listed), total)
+	}
+	if listed[len(listed)-1]["id"] != "m-0649" {
+		t.Fatalf("last id = %v, want m-0649", listed[len(listed)-1]["id"])
+	}
+	// Still clamped at the ceiling, not unbounded.
+	if _, total := state.models(listModelsArgs{Provider: "big", Limit: maxModelsListLimit + 1}); total != 650 {
+		t.Fatalf("total = %d", total)
 	}
 }
 

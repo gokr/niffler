@@ -4638,7 +4638,9 @@ errors instead of timing out on the wire. Descriptor metadata is recursively
 redacted: secret-like keys (api keys, tokens, passwords, credentials,
 authorization headers, private keys, cookies) never reach a caller, at
 provider or model level. Argument shapes: `models_list` takes `status`,
-`provider`, `query`, `embed` and `limit` (default 50, max 500); `models_get` requires
+`provider`, `query`, `embed` and `limit` (default 50, max 5000 — a provider's
+live catalog can hold well over 1,000 ids; the reply is still trimmed with
+`truncated: true` when it cannot fit the bus payload); `models_get` requires
 `provider` + `model`; `models_providers`/`models_sources` take no arguments.
 List-style results are `{models|providers, count, total}` and are trimmed with
 `truncated: true` when they would exceed the bus payload limit, while one

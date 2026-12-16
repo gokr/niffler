@@ -151,7 +151,7 @@ func main() {
 			"toolCall":   map[string]any{"type": "boolean"},
 			"configured": map[string]any{"type": "boolean", "description": "Filter by whether a provider credential environment variable is set"},
 			"embed":      map[string]any{"type": "boolean", "description": "true = only models that produce embedding vectors, false = only chat models"},
-			"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum returned models (default 50)"},
+			"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": maxModelsListLimit, "description": "Maximum returned models (default 50, max 5000)"},
 		},
 		"x-harness": map[string]any{"onDemand": true},
 	}, func(_ *sdk.Component, raw json.RawMessage) (any, error) {
