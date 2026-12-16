@@ -359,6 +359,7 @@
         <p class="feat-label" data-i18n-html="ed.lab3">Trust &amp; safety</p>
         <ul class="features">
           <li><strong data-i18n="ed.approvals.h">Approvals everywhere</strong><span data-i18n="ed.approvals.p">any gated caller, sub-agents included — routed to the human driving the turn; denied when none is reachable, with an opt-in per-conversation default for unattended instances</span></li>
+          <li><strong data-i18n="ed.hookpolicy.h">Pre-tool policy hooks</strong><span data-i18n="ed.hookpolicy.p">a declarative preToolUse policy can deny, ask or allow a call before it runs — folded deny over ask over allow in core's dispatch gate, ahead of human approval; a deny returns a policy error, an ask reuses the approval channel, strict hooks fail closed, and a hook can never grant (opt-in via NIF_HOOKS_POLICY)</span></li>
           <li><strong data-i18n="ed.limits.h">Sub-agent limits</strong><span data-i18n="ed.limits.p">hard budgets that cannot be talked around; soft round/token/time/cost limits negotiate over the approval channel</span></li>
           <li><strong data-i18n="ed.writes.h">Concurrent-write conflicts</strong><span data-i18n="ed.writes.p">overlapping writes refuse and name the holder; cancellation releases a confirmed-stopped writer's claim, leases bound crash recovery, and disjoint paths stay parallel — coordination, not filesystem fencing</span></li>
           <li><strong data-i18n="ed.grants.h">Remembered grants</strong><span data-i18n="ed.grants.p">per-tool “don't ask again”, digest-keyed for program-shaped calls</span></li>
@@ -488,7 +489,7 @@
         </div>
         <div class="inv-row">
           <span class="inv-k" data-i18n="un.inv3">+10 more ship in the box</span>
-          <span class="inv-v">fleet <em>· remote workers, opt-in</em> — store-tidb <em>· alternate store engine</em> — llm-openai <em>· example adapter</em> — mcp-bridge <em>· one per MCP server</em> — fabric-exec <em>· fabric's executor</em> — hooks <em>· event hooks, off by default</em> — von <em>· optional decision-runtime launcher</em> — cli · console <em>· scripting · live bus viewer</em> — dialog <em>· SDK-free bash demo, now in examples/dialog</em></span>
+          <span class="inv-v">fleet <em>· remote workers, opt-in</em> — store-tidb <em>· alternate store engine</em> — llm-openai <em>· example adapter</em> — mcp-bridge <em>· one per MCP server</em> — fabric-exec <em>· fabric's executor</em> — hooks <em>· event hooks + pre-tool policy, off by default</em> — von <em>· optional decision-runtime launcher</em> — cli · console <em>· scripting · live bus viewer</em> — dialog <em>· SDK-free bash demo, now in examples/dialog</em></span>
         </div>
       </div>
 
