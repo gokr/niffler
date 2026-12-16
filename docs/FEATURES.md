@@ -387,7 +387,8 @@ See [MANUAL.md](MANUAL.md) "Shipped components" (the per-component reference).
   per-component files, raw-preserving records and validated configuration.
 - `hooks` — env-configured operator shell commands on selected bus events,
   with the payload on stdin, wildcard subjects, dedupe, timeouts and a
-  deliberately veto-free, observe-only contract.
+  veto-free observe contract — plus a `preToolUse` steering policy
+  (deny/ask/allow) that core's dispatch gate enforces before a call runs.
 
 ### Clients, demos and the bus itself
 
