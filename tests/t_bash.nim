@@ -248,6 +248,41 @@ proc main() =
   check("the injected value wins over any inherited one",
         rq{"text"}.getStr("").contains("model=[deepseek-chat]"), $rq)
 
+  # --- head-of-line blocking ------------------------------------------------
+  # The Nim SDK pump is single-threaded: a handler that waits on its child
+  # shell hostages every call queued behind it. Measured before the fix: a
+  # second session's `echo` sat 2.86s behind a 3s `sleep` and only ran when
+  # the first was cancelled. The handler now serves queued calls re-entrantly
+  # while it waits; a second session's trivial command must answer at once
+  # rather than after the first command's whole runtime.
+  block:
+    let data = callEnvelope("bash", %*{"command": "sleep 3; echo A-done",
+                                       "timeoutMs": 20000,
+                                       "__session": {"session": "conv-hol-A"}}).encode()
+    let inboxA = "_INBOX.test.hol.a"
+    var subA: ptr natsSubscription
+    doAssert checkStatus(natsConnection_SubscribeSync(addr subA, nc.conn,
+                                                      inboxA.cstring))
+    doAssert checkStatus(natsConnection_PublishRequest(nc.conn,
+      "svc.bash.call".cstring, inboxA.cstring, data.cstring, data.len.cint))
+    sleep(200)  # let A's handler enter its wait loop
+    let t0 = epochTime()
+    let rb = call(nc, "bash", "bash", %*{"command": "echo B-hi",
+                                         "timeoutMs": 20000,
+                                         "__session": {"session": "conv-hol-B"}})
+    let bLatency = epochTime() - t0
+    check("a queued call is served while another command runs",
+          rb{"text"}.getStr("").contains("B-hi") and bLatency < 1.5,
+          "latency " & formatFloat(bLatency, ffDecimal, 2) & "s: " & $rb)
+    # A's own call still answers (it was not abandoned by the nesting).
+    var msgA: ptr natsMsg
+    let stA = natsSubscription_NextMsg(addr msgA, subA, 15_000)
+    check("the running command still replies after a nested call",
+          stA == NATS_OK and ($natsMsg_GetData(msgA)).contains("A-done"),
+          $stA)
+    if stA == NATS_OK: natsMsg_Destroy(msgA)
+    natsSubscription_Destroy(subA)
+
   # drain: component exits
   drain(nc)
   sleep(700)

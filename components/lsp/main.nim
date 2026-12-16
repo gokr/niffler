@@ -246,6 +246,7 @@ type Instance = ref object
   created: MonoTime          # for LRU eviction
 
 var gInstances = initOrderedTable[string, Instance]()
+var comp: Component   ## forward-declared: the wait loops below pump through it
 
 proc instKey(server, root: string): string = server & "\x1f" & root
 
@@ -447,6 +448,12 @@ proc readFrame(h: Instance, timeoutMs: int, quiet = false): JsonNode =
            $timeoutMs & "ms (server may still be indexing — retry)" &
            h.stderrHint())
     if not pump(h, min(remaining, 250)):
+      # Keep the component answerable while a language server thinks: the
+      # Nim pump is single-threaded, so without this every other session's
+      # lsp call waits out this one's whole timeout (a cold rust-analyzer
+      # can hold it for the full 90s). tick() serves queued calls re-entrantly
+      # (bounded by maxReentrantDepth) and keeps taps current.
+      tick(comp)
       # A pump slice only means "no bytes in this 250ms window" — servers that
       # run a lint subprocess (bash-language-server + shellcheck) or index a
       # big module legitimately stay silent far longer. Keep waiting until
@@ -1294,7 +1301,7 @@ proc hLspRegistry(c: Component, args: JsonNode): JsonNode =
 # ---------------------------------------------------------------------------
 # component
 
-let comp = newComponent("lsp", "0.1.0")
+comp = newComponent("lsp", "0.1.0")
 
 discard comp.on("ev.workspace.opened") do (c: Component, subject: string,
                                           payload: JsonNode):

@@ -186,6 +186,19 @@ proc drainCancels(mySession: string): bool =
   ## mySession (the caller kills its compile group). A cancel for another
   ## session is stashed, not dropped — that session's queued build skips
   ## itself later (wasCancelled).
+  ##
+  ## The stash is checked for mySession FIRST: handlers are re-entered from
+  ## this component's own wait loop (sdk onWait/tick, bounded by
+  ## maxReentrantDepth), so a nested build can drain the subscription while
+  ## the OUTER session's cancel arrives and stash it for a "queued call" the
+  ## outer build is already running. Consuming it here keeps cancellation
+  ## honest under re-entrancy — the same fix bash carries.
+  if mySession.len > 0:
+    cancelledSessions.keepItIf(epochTime() - it.at <= cancelFreshSeconds)
+    for i in 0 ..< cancelledSessions.len:
+      if cancelledSessions[i].sessionId == mySession:
+        cancelledSessions.delete(i)
+        return true
   if cancelSub == nil:
     if comp.nc.conn == nil: return false
     let st = natsConnection_SubscribeSync(addr cancelSub, comp.nc.conn,

@@ -722,6 +722,12 @@ proc resolveSpans(content, path: string, lines: seq[string], starts: seq[int],
 
 
 var gOutlineBudget = 0
+  ## Outline lookups left for the READ IN FLIGHT. A stack of counters, not one
+  ## number: handlers are re-entered from inside a blocking one (the SDK's
+  ## procutil onWait hook / tick, bounded by maxReentrantDepth), so a nested
+  ## read would otherwise reset and consume the OUTER batch's budget — and the
+  ## outer read would then pull outlines for every remaining file.
+  ## Each read pushes its own OUTLINE_MAX_PER_CALL and pops it on return.
   ## Whole-read outline attempts left in the current read call; reset per
   ## dispatch in hReadTool. The SDK pump is single-threaded, so a module
   ## global is a safe per-call cap (latency guard, not correctness).
@@ -2100,7 +2106,9 @@ proc hReadTool(c: Component, args: JsonNode): JsonNode =
       " files/ranges per call (got " & $requests.len &
       ") — split into batches.")
   let force = args{"force"}.getBool(false)
+  let savedOutlineBudget = gOutlineBudget
   gOutlineBudget = OUTLINE_MAX_PER_CALL
+  defer: gOutlineBudget = savedOutlineBudget
   if requests.len == 1 and requests[0].err.len == 0:
     # one item: plain content, no heading wrapper. Offset/limit are only
     # forwarded when the caller supplied a range, so the unchanged-stub

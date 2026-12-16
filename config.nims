@@ -15,7 +15,7 @@ if dirExists(pkgsDir):
     let base = path.extractFilename()
     for prefix in ["lz4wrapper-", "crunchy-", "supersnappy-", "sunny-", "yaml-",
                    "natsnim-", "htmlparser-",
-                   "checksums-"]:
+                   "checksums-", "regex-", "unicodedb-"]:
       if base.startsWith(prefix):
         switch("path", path)
         # natsnim keeps its sources in src/ (srcDir in its nimble file).

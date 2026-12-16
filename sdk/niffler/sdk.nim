@@ -102,6 +102,12 @@ type
     bindings: seq[SubscriptionBinding]
     reattachedHandlers: seq[ReattachedHandler]
     shuttingDown*: bool
+    handlerDepth*: int  ## how many tool handlers are stacked on this thread;
+                        ## 1 = the ordinary pump loop, >1 = a nested handler
+                        ## served re-entrantly from inside a blocking one
+                        ## (pumpCallsReentrant). The pump is single-threaded,
+                        ## so this is the ONLY concurrency bound there is:
+                        ## every wait below is capped by it.
 
   DrainHandler* = proc(c: Component)
     ## Cleanup callback registered with onDrain; invoked (on the main
@@ -270,42 +276,6 @@ proc messageData(msg: ptr natsMsg): string =
     result = newString(length)
     copyMem(addr result[0], data, length)
 
-proc request*(c: Component, componentName, toolName: string, args: JsonNode,
-              timeoutMs: int = 5000): JsonNode =
-  ## Call a tool on another component (request/reply over the bus).
-  ## Returns the result value; raises on timeout or error envelope.
-  let env = callEnvelope(toolName, args, c.name)
-  let data = env.encode()
-  var msg: ptr natsMsg
-  let subject = "svc." & componentName & ".call"
-  let st = natsConnection_Request(addr msg, c.nc.conn, subject.cstring,
-                                  data.cstring, data.len.cint,
-                                  timeoutMs.int64)
-  if st == NATS_TIMEOUT:
-    raise newException(IOError, "request " & subject & " timed out after " & $timeoutMs & "ms")
-  if not checkStatus(st):
-    raise newException(IOError, "request " & subject & ": " & getErrorString(st))
-  defer: natsMsg_Destroy(msg)
-  let reply = decode(messageData(msg))
-  if reply.id != env.id:
-    raise newException(IOError, "request " & subject & ": reply id mismatch")
-  if reply.kind == ekError:
-    raise newException(IOError, reply.error{"message"}.getStr("component error"))
-  if reply.kind != ekResult:
-    raise newException(IOError, "request " & subject & ": expected result envelope")
-  return reply.args
-
-proc requestOk*(c: Component, componentName, toolName: string, args: JsonNode,
-                timeoutMs: int = 5000): JsonNode =
-  ## request() plus the {ok, error} result convention: raises when the
-  ## reply carries ok:false (its "error" field becomes the message), so
-  ## callers stop writing `if r{"ok"}.getBool()` chains. Replies without
-  ## an "ok" field pass through unchanged.
-  result = c.request(componentName, toolName, args, timeoutMs)
-  if result.hasKey("ok") and not result{"ok"}.getBool(false):
-    raise newException(IOError,
-      result{"error"}.getStr("tool call failed"))
-
 # --- config helpers ---------------------------------------------------------
 
 proc configStr*(name: string, default = ""): string =
@@ -371,6 +341,42 @@ proc storeErr(tool, kind, id: string, r: JsonNode) =
   else:
     raise newException(IOError, what & ": " &
       r{"error"}.getStr("store call failed"))
+
+proc requestEnvelope*(c: Component, subject: string, env: Envelope,
+                      timeoutMs: int = 5000): Envelope
+
+proc pumpCallsReentrant*(c: Component, maxMessages: int): int
+proc pumpTaps*(c: Component, maxMessages: int): int
+const maxReentrantDepth* = 8
+
+proc request*(c: Component, componentName, toolName: string, args: JsonNode,
+              timeoutMs: int = 5000): JsonNode =
+  ## Call a tool on another component (request/reply over the bus).
+  ## Returns the result value; raises on timeout or error envelope.
+  ##
+  ## Polls the reply inbox instead of natsConnection_Request: the blocking
+  ## form would hold this component's single pump for the whole round trip,
+  ## so every other session's call to THIS component waits out the request.
+  ## requestEnvelope already polls and pumps — reuse it.
+  let subject = "svc." & componentName & ".call"
+  let env = callEnvelope(toolName, args, c.name)
+  let reply = c.requestEnvelope(subject, env, timeoutMs)
+  if reply.kind == ekError:
+    raise newException(IOError, reply.error{"message"}.getStr("component error"))
+  if reply.kind != ekResult:
+    raise newException(IOError, "request " & subject & ": expected result envelope")
+  return reply.args
+
+proc requestOk*(c: Component, componentName, toolName: string, args: JsonNode,
+                timeoutMs: int = 5000): JsonNode =
+  ## request() plus the {ok, error} result convention: raises when the
+  ## reply carries ok:false (its "error" field becomes the message), so
+  ## callers stop writing `if r{"ok"}.getBool()` chains. Replies without
+  ## an "ok" field pass through unchanged.
+  result = c.request(componentName, toolName, args, timeoutMs)
+  if result.hasKey("ok") and not result{"ok"}.getBool(false):
+    raise newException(IOError,
+      result{"error"}.getStr("tool call failed"))
 
 proc storeCall(c: Component, tool, kind, id: string, args: JsonNode,
                timeoutMs: int): JsonNode =
@@ -516,11 +522,6 @@ proc publishCall*(c: Component, subject: string, env: Envelope) =
   # reply is discarded intentionally.
   discard natsConnection_FlushTimeout(c.nc.conn, 1000)
 
-proc pumpTaps*(c: Component, maxMessages: int): int
-  ## Drain queued tap subscriptions. Exported for components that block in
-  ## a handler: a polling wait must keep its taps current, or replies that
-  ## arrive during the block sit queued until it returns.
-
 proc requestEnvelope*(c: Component, subject: string, env: Envelope,
                       timeoutMs: int = 5000): Envelope =
   ## Request/reply with a pre-built envelope on an arbitrary subject;
@@ -551,8 +552,10 @@ proc requestEnvelope*(c: Component, subject: string, env: Envelope,
   var msg: ptr natsMsg
   while true:
     # A handler may issue this request while the component's normal pump is
-    # paused. Keep raw observation taps current without nesting calls/events.
+    # paused: keep raw observation taps current AND serve queued calls, or
+    # another session's call waits out this request's whole timeout.
     discard c.pumpTaps(100)
+    discard c.pumpCallsReentrant(4)
     let st = natsSubscription_NextMsg(addr msg, subscription, 0)
     if st == NATS_OK:
       break
@@ -797,10 +800,21 @@ proc handleMsg(c: Component, binding: SubscriptionBinding,
     for t in c.tools:
       if t.name == env.tool:
         var resp: Envelope
+        inc c.handlerDepth
+        # sessionContext is one field on the Component, and handlers can now be
+        # RE-ENTERED from inside a blocking one (tick/pumpCallsReentrant, the
+        # procutil onWait hook). A nested handler's wrapper assigns it, so the
+        # outer handler would read the NESTED call's conversation after the
+        # nesting returns. Save and restore it around every dispatch: the
+        # field belongs to the frame, not to the process.
+        let savedContext = c.sessionContext
         try:
           resp = resultEnvelope(env.id, t.handler(c, env.args))
         except CatchableError as e:
           resp = errorEnvelope(env.id, "boom", e.msg)
+        finally:
+          c.sessionContext = savedContext
+          dec c.handlerDepth
         try:
           c.nc.publish(reply, resp.encode())
         except CatchableError as e:
@@ -812,15 +826,27 @@ proc handleMsg(c: Component, binding: SubscriptionBinding,
     except CatchableError as e:
       stderr.writeLine(c.name & ": reply publish failed: " & e.msg)
 
+# (maxReentrantDepth is declared above, beside the forward declarations.)
+# How deep nested handlers may stack inside one pump thread. A re-entered
+  ## handler is a frame on the SAME stack, not a worker: without a ceiling a
+  ## burst of queued calls served from a long handler would nest without bound
+  ## (deep stacks, and a long call could drag an unbounded queue with it).
+  ## Past the cap the call simply waits in the NATS queue for the next pass,
+  ## which is where it would have waited anyway.
+
 proc pumpCallsReentrant*(c: Component, maxMessages: int): int =
   ## Serve QUEUED tool calls re-entrantly, from inside a handler. The normal
-  ## pump loop handles calls one at a time; a blocking handler (agent_run
-  ## waiting for its child) therefore starves every queued call behind it —
-  ## which deadlocks stacked synchronous delegations (a child's agent_run
-  ## arrives while the parent's agent_run holds the pump). Only meant for
-  ## handlers that block on work which can itself enqueue calls; re-entrancy
-  ## depth is bounded by whatever the caller's own logic bounds (for
-  ## agent_run, the delegation depth cap).
+  ## pump loop handles calls one at a time; a blocking handler therefore
+  ## starves every call queued behind it — a long `bash` command made another
+  ## session's `echo` wait its whole runtime (measured: 2.86s behind a
+  ## `sleep 3`), and a nested agent_run deadlocked the same way.
+  ##
+  ## Bounded by maxReentrantDepth: each nested handler is another frame on
+  ## this thread. Callers that block on work which can itself enqueue calls
+  ## (a subprocess wait, a cross-component request, a child session) pump
+  ## from their wait loop — see tick().
+  if c.handlerDepth >= maxReentrantDepth:
+    return 0
   for binding in c.bindings:
     if binding.kind != skCall:
       continue
@@ -834,7 +860,18 @@ proc pumpCallsReentrant*(c: Component, maxMessages: int): int =
       inc result
       c.handleMsg(binding, msg)
 
-proc pumpTaps(c: Component, maxMessages: int): int =
+proc tick*(c: Component) =
+  ## One bounded pass of "keep this component alive while a handler blocks".
+  ## A blocking handler (a subprocess, an HTTP call, a cross-component
+  ## request) must call this from its wait loop: the pump is single-threaded,
+  ## so the only way another session's call gets an answer is for the blocked
+  ## handler to serve it. Keeps raw taps current and serves queued calls
+  ## re-entrantly (bounded by maxReentrantDepth, and by pumpCallsReentrant's
+  ## own per-pass cap).
+  discard c.pumpTaps(100)
+  discard c.pumpCallsReentrant(4)
+
+proc pumpTaps*(c: Component, maxMessages: int): int =
   for binding in c.bindings:
     if binding.kind != skTap:
       continue
@@ -988,6 +1025,14 @@ proc enforceBusRoot(url: string) =
 proc run*(c: Component) =
   dieWithParent()
   installSignals()
+  # Keep the component answerable while a handler blocks on a child process:
+  # procutil.runCmd's wait loop calls this every 50ms. The pump is
+  # single-threaded, so this hook IS the concurrency (see tick/). One process
+  # serves one component, so a process-global hook is exact.
+  procutil.onWait = proc() =
+    if c.handlerDepth < maxReentrantDepth:
+      discard c.pumpTaps(100)
+      discard c.pumpCallsReentrant(4)
   # .env from the harness root only — never the cwd (existing env always wins)
   loadDotEnv(harnessRoot() / ".env")
   # Refuse to GUESS the bus. Resolving NIF_NATS_URL → this root's

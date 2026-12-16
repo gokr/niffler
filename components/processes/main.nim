@@ -427,6 +427,11 @@ proc hPoll(c: Component, args: JsonNode): JsonNode =
        spoolSize(e.errPath) > e.errCursor or
        e.status != stRunning: break
     if getMonoTime() >= deadline: break
+    # tick() each slice: the pump is single-threaded, so a handler waiting on
+    # a background child is the only thing that can serve the next queued
+    # call — another session's process_output would otherwise wait out this
+    # whole waitMs.
+    tick(c)
     sleep(WAIT_SLICE_MS)
   refreshStatus(e)
   markTerminal(e)

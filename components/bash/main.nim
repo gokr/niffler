@@ -55,10 +55,11 @@ proc spillOutput(output: string, sessionId: string): string =
 
 # --- cancellation side-channel ----------------------------------------------
 # When a session turn is cancelled while its bash command runs, the runner
-# publishes cancel.bash {sessionId, tool, ts} (core/dispatch.nim). This
-# component's serialized pump is blocked inside the handler while a command
-# runs, so the kill decision happens here: the handler polls this
-# subscription from runCmd's wait loop via the `cancelled` probe. A fresh
+# publishes cancel.bash {sessionId, tool, ts} (core/dispatch.nim). The pump
+# is blocked inside the handler while a command runs (it serves queued calls
+# re-entrantly from that same wait loop), so the kill decision happens here:
+# the handler polls this subscription from runCmd's wait loop via the
+# `cancelled` probe. A fresh
 # cancel for another session is stashed, not dropped — that session's
 # request may still be queued behind the running command, and when it is
 # picked up the handler skips it instead of executing a dead turn's work.
@@ -70,6 +71,19 @@ var cancelledSessions: seq[tuple[sessionId: string, at: float]]
 proc drainCancels(mySession: string): bool =
   ## Poll the cancel.bash subscription (non-blocking). Returns true when a
   ## fresh cancel targets mySession — the caller kills its command group.
+  ##
+  ## The STASH is checked for mySession first: handlers are re-entered from
+  ## this component's own wait loop (sdk/niffler/sdk.nim tick -> runCmd's onWait
+  ## hook, bounded by maxReentrantDepth), so a nested handler can drain this
+  ## subscription while the OUTER session's cancel arrives and get stashed for
+  ## a "queued call" — the outer command is already running and would never
+  ## look at the stash. Consuming it here keeps cancellation honest.
+  if mySession.len > 0:
+    cancelledSessions.keepItIf(epochTime() - it.at <= cancelFreshSeconds)
+    for i in 0 ..< cancelledSessions.len:
+      if cancelledSessions[i].sessionId == mySession:
+        cancelledSessions.delete(i)
+        return true
   if cancelSub == nil:
     let st = natsConnection_SubscribeSync(addr cancelSub, comp.nc.conn,
                                           "cancel.bash")
@@ -234,6 +248,10 @@ discard comp.tool("bash", bashSchema,
     let scoped = if cwd.len > 0:
                    "cd -- " & quoteShell(cwd) & " || exit $?\n" & command
                  else: command
+    # runCmd's wait loop pumps the component (sdk/procutil's onWait hook), so
+    # a queued call is answered while this command runs — the pump is
+    # single-threaded, and a handler blocked on its child shell was holding
+    # every other session's bash call for the command's whole runtime.
     let (code, captured) = runCmd(scoped, timeoutMs,
       proc(): bool = drainCancels(sessionId),
       env = provenanceEnv(toolArgs))

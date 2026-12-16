@@ -2005,9 +2005,23 @@ stateless or externally coordinated components: all replicas share the same
 `svc.<name>.call` NATS queue group, so concurrent requests distribute one per
 process. Never replicate single-writer `store`, or a component such as `edit`
 whose mutation/undo state is process-local. The default Nim SDK pump remains
-serial. Its initial NATS connection retries for up to 60 seconds while the bus
-is binding, then fails into the supervisor's normal backoff; shutdown interrupts
-that wait. A component may explicitly own native concurrency when replicas do not
+serial — one thread, one handler at a time. **A blocking Nim handler must
+pump**: while it waits on a child shell (`runCmd`/`runArgv`), a cross-component
+request (`request`/`requestEnvelope`) or any other wait, it is the only thing
+that can serve the next queued call, so without pumping every other session's
+call to that component sits in the NATS queue for the whole wait (measured: an
+`echo` waited 2.86 s behind a `sleep 3` in `bash` — pure head-of-line blocking,
+not a lock: the write gate refuses with `E_WRITE_BUSY` rather than waiting).
+The SDK wires this in: `runCmd`'s wait loop calls a `procutil.onWait` hook that
+serves queued calls re-entrantly (`tick`/`pumpCallsReentrant`, bounded by
+`maxReentrantDepth` = 8), `request`/`requestEnvelope` poll the inbox and pump
+instead of calling `natsConnection_Request`, and a hand-rolled wait loop calls
+`tick(comp)` per slice (`components/processes`). Re-entrancy stacks handlers on
+one thread, not parallel goroutines: module-level single-slot globals that a
+wrapper publishes for its handler must save/restore, and the SDK saves/restores
+`c.sessionContext` around every dispatch. Its initial NATS connection retries
+for up to 60 seconds while the bus is binding, then fails into the supervisor's
+normal backoff; shutdown interrupts that wait. A component may explicitly own native concurrency when replicas do not
 fit: prefer `std/threads` + `std/locks` for long-lived/shared-state Nim workers,
 use `taskpools` for isolated jobs, and never use `asyncdispatch`. In Go,
 ordinary `Tool` handlers remain exclusive; an audited handler can use

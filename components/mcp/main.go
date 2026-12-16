@@ -117,7 +117,11 @@ func main() {
 	m := &manager{comp: comp, bridgeBin: bridgeBin, root: root,
 		owner: sdk.OwnerStore{Kind: mcpSettingsKind, ID: mcpSettingsID}}
 
-	comp.Tool("mcp_servers", map[string]any{
+	// mcp_servers and mcp_search are READS on a stateless manager (all state
+	// lives in the store, which serializes its own writes): marking them
+	// concurrent keeps a probe-timeout-long mcp_add/mcp_edit from being the
+	// serial lane's head-of-line blocker for the listing every client polls.
+	comp.ToolConcurrent("mcp_servers", map[string]any{
 		"type": "object",
 		"description": "List configured MCP servers with their transport, cached tool count and live bridge state. " +
 			"Env/header values are never echoed. Use mcp_add/mcp_edit/mcp_remove to manage servers.",
@@ -199,7 +203,7 @@ func main() {
 		"x-harness": map[string]any{"onDemand": true},
 	}, m.refresh)
 
-	comp.Tool("mcp_search", map[string]any{
+	comp.ToolConcurrent("mcp_search", map[string]any{
 		"type": "object",
 		"description": "Search the official MCP Registry (registry.modelcontextprotocol.io) for MCP servers by keyword. " +
 			"Returns installable entries with ready mcp_add arguments (name/type/command/args/url) plus non-installable ones with the reason. " +

@@ -22,6 +22,16 @@ var callCounter = 0
   ## Calls are serialized (single-threaded SDK poll loop), so a plain
   ## counter is enough to keep temp-file names unique across calls.
 
+var onWait*: proc() = nil
+  ## Called from runCmd's wait loop. The SDK installs one that keeps the
+  ## component alive while a handler blocks: the Nim pump is single-threaded,
+  ## so a handler waiting on a child shell is the only thing that can serve
+  ## the next queued call (see sdk.nim tick/). nil (library use, tests) is
+  ## fine — the wait just sleeps.
+  ##
+  ## A plain proc var, not a closure: this file is shared with core and the
+  ## standalone clients, none of which own a Component.
+
 proc readCapture(tmpPath: string): string =
   try:
     if fileExists(tmpPath):
@@ -344,6 +354,7 @@ proc runCmd*(cmd: string, timeoutMs: int = 120_000,
     if cancelled != nil and cancelled():
       killedByCancel = true
       break
+    if onWait != nil: onWait()
     sleep(50)
   if result.code == -1:
     killGroup(pid, SIGTERM)

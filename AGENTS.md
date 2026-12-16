@@ -63,6 +63,41 @@ working in every language.
   background/management tool must never be the serial lane's head-of-line
   blocker for hot reads — register audited read tools `ToolConcurrent`
   (`llm`, `provider` and `models` do).
+  **The Nim pump has no threads, so a NIM HANDLER THAT BLOCKS MUST PUMP.**
+  One process serves one component's `svc.<name>.call` queue group with a
+  single loop; a handler that waits on its child shell (or an HTTP call, or a
+  cross-component request) holds that loop, and every other session's call to
+  the SAME component sits in the NATS queue until it returns. That is pure
+  head-of-line blocking — not a lock: the write gate REFUSES with
+  `[E_WRITE_BUSY]` instead of waiting, so a caller that merely hangs (no
+  error, then it suddenly runs when the other session is cancelled) is
+  waiting on the pump. Measured on the two-session probe: an `echo` sat
+  2.86 s behind a `sleep 3` in `bash`.
+  The seams, in order of preference:
+  - **`sdk/procutil.runCmd`'s wait loop already pumps** — the SDK installs
+    `procutil.onWait` in `run()` (keeps taps current and serves queued calls
+    re-entrantly, bounded by `maxReentrantDepth`). So a handler that waits on
+    a subprocess through `runCmd`/`runArgv` is safe by construction; do not
+    hand-roll a `sleep`/`poll` wait loop instead. If you must write one, call
+    `tick(comp)` in every slice (`components/processes` does).
+  - **`comp.request` / `requestEnvelope` already pump** (they poll the reply
+    inbox and run `pumpTaps` + `pumpCallsReentrant`). Never call
+    `natsConnection_Request` directly from a handler — that is the blocking
+    form and it holds the pump (SDK clients like `cli`/`console` may).
+  - **Re-entrancy is stacking, not parallelism.** A nested handler is another
+    frame on the same thread, bounded by `maxReentrantDepth` (8); past it the
+    call waits in the queue. That means **module-level mutable state is shared
+    between an outer handler and a nested one** — a single-slot global that a
+    wrapper publishes for its handler (`components/grep`'s `gCallGate`,
+    `components/edit`'s outline budget, `skills`' `activeWorkspace`) must be
+    save/restore (`defer`), and `c.sessionContext` is saved/restored by the
+    SDK around every dispatch for exactly this reason. A per-call counter
+    that is RESET at the handler's start is the subtle one: resetting it while
+    an outer call is mid-flight corrupts the outer call.
+  - The other option is `replicas: N` in the manifest (stateless or externally
+    coordinated components — `grep` runs 4). Do not replicate a component
+    holding single-writer state (`store`, `locks`), and do not replicate one
+    whose state is process-local and must stay coherent (`edit` undo).
   Periodic work that no request can carry goes through the SDKs' **idle seam**
   (`onIdle`, all three SDKs — docs/MANUAL.md "Idle work"): Nim runs it in the
   pump loop, serialized like a handler, TS on the promise chain, Go on a ticker

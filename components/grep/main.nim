@@ -213,8 +213,17 @@ proc workspaceRenderer(handler: ToolHandler, listing: bool): ToolHandler =
     # enforced on the search ROOT before anything is walked. Refusing the root
     # matters because filtering the output would still have READ the files —
     # this component has no mount namespace to hide them (see fsgate's header).
+    #
+    # gCallGate is one process-global, and handlers are RE-ENTERED from inside
+    # a blocking one (the SDK's procutil onWait hook / tick, bounded by
+    # maxReentrantDepth): a nested call on another session overwrites it. Save
+    # and restore around the call, or the outer grep would finish with the
+    # NESTED call's gate — the wrong sandbox reach.
+    let previous = gCallGate
     let gate = gateFromContext(args{"__sandbox"})
     gCallGate = gate
+    defer:
+      gCallGate = previous
     let root = args{"path"}.getStr("")
     if gate.isConfined and root.len > 0 and not gate.allowRead(root):
       raise newException(ValueError, "[E_SANDBOX] " &
