@@ -1581,9 +1581,12 @@ discard comp.tool("agent_wait", waitSchema,
     let timeoutMs = toolArgs{"timeoutMs"}.getInt(600_000)
     let deadline = epochTime() + timeoutMs.float / 1000.0
     while true:
-      # the completion tap shares this serialized pump: without pumping it
-      # here, a reply arriving during the wait would sit queued forever
-      discard c.pumpTaps(100)
+      # The completion tap AND every queued call share this serialized pump:
+      # without pumping them here, a reply arriving during the wait would sit
+      # queued forever, and another session's agent call would wait out this
+      # one's whole timeoutMs (tick = pumpTaps + pumpCallsReentrant, bounded
+      # by maxReentrantDepth).
+      tick(c)
       var value: JsonNode
       try:
         value = c.storeGet("agentjob", jobId, 10_000).value

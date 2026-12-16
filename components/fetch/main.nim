@@ -120,6 +120,11 @@ proc extractWithTrafilatura(c: Component, html: string): string =
       code = process.peekExitCode()
       if code != -1:
         break
+      # tick() each slice: the pump is single-threaded, so a handler waiting
+      # on the trafilatura child is the only thing that can serve the next
+      # queued call — another session's fetch would wait out this one's
+      # whole extraction.
+      tick(comp)
       sleep(50)
     if code == -1:
       process.terminate()
