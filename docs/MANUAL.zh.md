@@ -2278,7 +2278,7 @@ models.dev 下载被跳过。HTTP 获取有界
 脱敏：类似 secret 的键（api keys、tokens、passwords、credentials、
 authorization headers、private keys、cookies）绝不到达调用者，在
 provider 或 model 级别。参数形态：`models_list` 接受 `status`、
-`provider`、`query` 和 `limit`（默认 50，最大 500）；`models_get` 要求
+`provider`、`query` 和 `limit`（默认 50，最大 5000——提供方的实时目录可能远超 1,000 个 id；当回复无法装入总线负载时，仍会以 `truncated: true` 裁剪）；`models_get` 要求
 `provider` + `model`；`models_providers`/`models_sources` 不接受参数。
 列表式结果是 `{models|providers, count, total}`，并在
 超过总线负载限制时以 `truncated: true` 裁剪，而一个
