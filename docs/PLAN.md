@@ -69,6 +69,45 @@ remain open; see [INSTALL-SIMPLIFICATION.md](INSTALL-SIMPLIFICATION.md).
    events (`postTool`, `userPromptSubmit`, `sessionStart`, `sessionEnd`,
    `stop`), which the observe-only taps still cover.
 
+## Cross-session head-of-line blocking (component concurrency)
+
+One Nim process serves a component's `svc.<name>.call` queue group on a single
+thread, so a handler that waits held every other session's call to that
+component. Measured before the fix: an `echo` sat 2.86 s behind a `sleep 3` in
+`bash`. Shipped (branch `fix/nim-pump`):
+
+- **The Nim SDK pumps while a handler waits.** `procutil.runCmd`'s wait loop
+  calls a process-global `onWait` hook that `run()` installs (`pumpTaps` +
+  `pumpCallsReentrant`, bounded by `maxReentrantDepth` = 8); `tick(comp)` is
+  the same pass for hand-rolled wait loops; `request`/`requestEnvelope` poll
+  the reply inbox (20 ms budget — `NextMsg(0)` does not read the socket) and
+  pump instead of calling `natsConnection_Request`; the dispatcher saves and
+  restores `c.sessionContext` around every dispatch. Components with their own
+  wait loops call `tick`: `agent_wait`, `processes`, `lsp`, `fabric`,
+  `compaction`, `fetch`.
+- **`withExclusive`** wraps a check-then-act sequence over shared state: a
+  nested handler then serves no queued call (`locks` acquire/release — a nested
+  acquire between the conflict check and the table update would grant the same
+  path twice). `tests/t_sdk_pump` pins both seams.
+- **`niffler/httpx`** replaces `std/httpclient` in handlers (one `curl` request
+  through `runArgv`'s pumped wait loop): `plugins`, `skills`, `observe`, `jev`,
+  `von`. `repomap` ticks between files and directories.
+- **The store serves reads concurrently**: both engines register `get`, `list`,
+  `search` and `instance_list` as Go `ToolConcurrent` and open a real
+  connection pool (writes stay on the serial lane, so two write transactions
+  never contend). `mcp_servers`/`mcp_search` do the same.
+- **Re-entrancy is stacking, not parallelism**, so module-level single-slot
+  globals save/restore (`grep`'s call gate, `edit`'s outline budget, `skills`'
+  active workspace), the cancel stash is checked per session first (bash,
+  builder, agent, fabric), `expert` defers judgment while a knowledge refresh
+  is on the stack, and `lsp` stashes replies addressed to a nested request
+  instead of dropping them.
+
+Open: the `fleet` serial lane (install/update are deliberately serialized; reads
+share the transport but are short), per-component replica counts other than
+`grep`'s, and whether a background `spawn`-installed component should announce
+`x-harness.parallel` where its handler is genuinely concurrent.
+
 ## Bus ownership hardening
 
 The Nov 12 investigation found recovery bypassed the initial bus-root check.
