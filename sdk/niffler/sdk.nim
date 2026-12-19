@@ -108,6 +108,10 @@ type
                         ## (pumpCallsReentrant). The pump is single-threaded,
                         ## so this is the ONLY concurrency bound there is:
                         ## every wait below is capped by it.
+    exclusiveDepth: int ## >0 while a handler is inside a critical section
+                        ## that must not be re-entered (withExclusive):
+                        ## a waiting handler then pumps taps only, never a
+                        ## queued call — see withExclusive.
 
   DrainHandler* = proc(c: Component)
     ## Cleanup callback registered with onDrain; invoked (on the main
@@ -844,7 +848,7 @@ proc pumpCallsReentrant*(c: Component, maxMessages: int): int =
   ## this thread. Callers that block on work which can itself enqueue calls
   ## (a subprocess wait, a cross-component request, a child session) pump
   ## from their wait loop — see tick().
-  if c.handlerDepth >= maxReentrantDepth:
+  if c.handlerDepth >= maxReentrantDepth or c.exclusiveDepth > 0:
     return 0
   for binding in c.bindings:
     if binding.kind != skCall:
@@ -866,9 +870,29 @@ proc tick*(c: Component) =
   ## so the only way another session's call gets an answer is for the blocked
   ## handler to serve it. Keeps raw taps current and serves queued calls
   ## re-entrantly (bounded by maxReentrantDepth, and by pumpCallsReentrant's
-  ## own per-pass cap).
+  ## own per-pass cap). Inside withExclusive only the taps are pumped.
   discard c.pumpTaps(100)
   discard c.pumpCallsReentrant(4)
+
+template withExclusive*(c: Component, body: untyped) =
+  ## Run `body` as a critical section: while it executes, a wait inside it
+  ## pumps taps but serves NO queued call re-entrantly.
+  ##
+  ## Re-entrancy is what makes a blocking handler answerable, but it also
+  ## means a nested handler runs on the same thread in the middle of the
+  ## outer one. That is fatal for check-then-act state: `locks` decides a
+  ## claim from its lease table and then persists it (a store write, which
+  ## pumps) — a nested `lock_acquire` between the check and the table update
+  ## would read a table that does not hold the claim yet and grant the same
+  ## path twice. Wrap such a sequence instead of reasoning about frames.
+  ##
+  ## Not for long waits: nothing queued is served while it runs, so keep it to
+  ## the in-memory decision plus its persistence, never a child process.
+  inc c.exclusiveDepth
+  try:
+    body
+  finally:
+    dec c.exclusiveDepth
 
 proc pumpTaps*(c: Component, maxMessages: int): int =
   for binding in c.bindings:

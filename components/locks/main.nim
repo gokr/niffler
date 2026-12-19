@@ -254,9 +254,7 @@ proc denial(paths: openArray[string], h: Lease, now: float): string =
 # ---------------------------------------------------------------------------
 # tools
 
-proc hLockAcquire(c: Component, args: JsonNode): JsonNode =
-  ## Take (or extend) a write lease for one dispatched call. Denies, naming the
-  ## holder, when another live lease overlaps.
+proc acquireLocked(c: Component, args: JsonNode): JsonNode =
   loadIndex(c)
   let now = epochTime()
   let sessionId = args{"sessionId"}.getStr("")
@@ -341,6 +339,21 @@ proc hLockAcquire(c: Component, args: JsonNode): JsonNode =
   if not replaced: gLeases.add(lease)
   %*{"ok": true, "leaseId": leaseId, "stripes": stripes, "ttlMs": ttl}
 
+proc hLockAcquire(c: Component, args: JsonNode): JsonNode =
+  ## Take (or extend) a write lease for one dispatched call. Denies, naming the
+  ## holder, when another live lease overlaps.
+  ##
+  ## The whole check-then-act sequence runs in withExclusive: the lease table
+  ## is module state, and the store calls inside it PUMP the component (the
+  ## SDK's request loop serves queued calls re-entrantly). A nested
+  ## lock_acquire between this call's conflict check and its table update
+  ## would read a table that does not hold the claim yet and grant the same
+  ## path to two conversations.
+  var answer: JsonNode
+  c.withExclusive:
+    answer = acquireLocked(c, args)
+  answer
+
 discard comp.tool("lock_acquire", toolSchema(%*{
   "root": {"type": "string",
            "description": "Conversation workspace root the claim must stay inside (absolute)"},
@@ -364,12 +377,18 @@ proc hLockRelease(c: Component, args: JsonNode): JsonNode =
   ## expired lease is a success (the caller is done either way), so a retry of a
   ## release never fails a turn. Deletes exactly one document — the cost does
   ## not grow with the number of other live leases.
+  ##
+  ## Exclusive for the same reason as acquire: the store `del` inside pumps,
+  ## and a nested acquire between the index read and the table edit would see
+  ## the lease the outer release is about to drop.
   let sessionId = args{"sessionId"}.getStr("")
   let callId = args{"callId"}.getStr("")
   let leaseId = args{"leaseId"}.getStr("")
   let key = if leaseId.len > 0: leaseId else: leaseIdFor(sessionId, callId)
-  loadIndex(c)
-  let removed = if dropLease(c, key): 1 else: 0
+  var removed = 0
+  c.withExclusive:
+    loadIndex(c)
+    if dropLease(c, key): removed = 1
   %*{"ok": true, "released": removed}
 
 proc hLockStatus(c: Component, args: JsonNode): JsonNode =
