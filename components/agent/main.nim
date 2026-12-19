@@ -257,6 +257,30 @@ proc adjudicateSettlement(c: Component; child, reply: string;
   result.contradicted = verdict.contradicted
   result.checked = verdict.checked
 
+proc withAdjudication(c: Component; value: var JsonNode) =
+  ## Put the completion verdict ON the record BEFORE the terminal write.
+  ##
+  ## The verdict used to be merged in by emitNotice AFTER the job record was
+  ## written terminal, so a reader polling for the terminal state could (and
+  ## with the SDK's pumping handlers reliably did) observe `status: done` with
+  ## no `check` — the verdict only landed a few hundred ms later in a second
+  ## write (tests/t_evidence). One terminal write carries both: the status and
+  ## the adjudication of the claim that settled it. Best effort as before — an
+  ## absent or non-object record, or an empty reply, leaves it untouched and
+  ## emitNotice's later merge stays the fallback.
+  if value == nil or value.kind != JObject: return
+  if value{"check"}.getStr("").len > 0: return
+  let child = value{"sessionId"}.getStr("")
+  let reply = value{"reply"}.getStr("")
+  if child.len == 0 or reply.len == 0: return
+  let check = adjudicateSettlement(c, child, reply, value)
+  if check.text.len == 0: return
+  value["check"] = %check.text
+  value["checkCounts"] = %*{"contradicted": check.contradicted,
+                            "checked": check.checked}
+  if check.contradicted > 0:
+    value["falseCompletions"] = %check.contradicted
+
 proc emitNotice(c: Component, jobId, parent, child, status,
                 reply, error: string) =
   ## The single writer of a settlement notice.
@@ -1166,6 +1190,10 @@ proc resolveStale(jobId: string, value: JsonNode): JsonNode =
     updated["status"] = %(if status == "stopping": "stopped" else: "failed")
     updated["error"] = %"interrupted — child runner gone before completion"
   updated["endedAt"] = %epochTime()
+  # Same rule as the completion tap: synthesize the verdict into the terminal
+  # record itself, so a stale job resolved from the transcript never appears
+  # settled without its completion check.
+  withAdjudication(comp, updated)
   try:
     discard comp.storePut("agentjob", jobId, updated, timeoutMs = 10_000)
   except CatchableError:
@@ -2004,6 +2032,11 @@ discard comp.tap("_INBOX.agentjob.>",
           value["activation"] = prior{"activation"}
         if prior{"status"}.getStr("") == "stopping":
           value["status"] = %"stopped"
+      # The verdict rides the SAME write as the terminal status: a reader that
+      # polls for done must never see a settled job whose check is still to
+      # come (emitNotice's later merge stays the fallback, not the first
+      # writer).
+      withAdjudication(c, value)
       discard c.storePut("agentjob", jobId, value, timeoutMs = 10_000)
     except CatchableError:
       discard  # the durable record stays "running"; status reports it
