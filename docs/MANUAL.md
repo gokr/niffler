@@ -109,7 +109,7 @@ A one-file index of every shipped capability (not a reference) is
 | `console` | Nim | — | on-demand bus viewer (renders every envelope on stdout) |
 | `observe` | Nim | optional | bounded live bus ring, listen/trace probes, safe capture export, and NATS monitoring (see [Observation and logs](#observation-and-logs)) — its twelve model-facing tools are on demand (plus the hidden `observe_config` owner tool) and none declares `x-harness.effect`, so the fabric batch host schedules even `observe_events`/`observe_logs` as writes |
 | `logfile` | Nim | optional | rotating JSONL sink and bounded persisted-log search (see [Observation and logs](#observation-and-logs)) — both model-facing tools are on demand (plus the hidden `logfile_config` owner tool) and neither declares `x-harness.effect`, so the fabric batch host schedules even `logfile_search` as a write |
-| `hooks` | Nim | off by default | runs operator shell commands when selected bus events fire (observe-only; JSON on stdin, env-configured; see [Hooks](#hooks)) |
+| `hooks` | Nim | off by default | runs operator shell commands when selected bus events fire (JSON on stdin, env-configured) and, with `NIF_HOOKS_POLICY`, a `preToolUse` steering policy (`deny`/`ask`/`allow`, enforced by core's dispatch gate; see [Hooks](#hooks)) |
 | `mcp` | Go | optional | external MCP servers (Model Context Protocol): store-backed registry (`mcp_servers`/`mcp_search`/`mcp_add`/`mcp_edit`/`mcp_remove`/`mcp_refresh`), one supervised bridge per server (the child is the separate `mcp-bridge` binary — `var/bin/mcp-bridge`, built by `make build`, path overridable with `NIF_MCP_BRIDGE_BIN`; it has no manifest entry and is never started by hand); tools become ordinary catalog tools reachable through `discover` + `invoke` (see [External MCP servers](#external-mcp-servers-mcp)) |
 | `nats-server` | Go | **not in the manifest** | the bus itself as a first-class component: a faithful rebuild of the official `nats-server` main (pinned in `components/nats/go.mod`), built by `make build` into `var/bin/nats-server` and the **only** bus Niffler ever uses — core and the test suite both resolve it from `var/bin`, and there is deliberately no fallback to a `nats-server` on `PATH` (a development clone that rode an external binary would be testing a bus no user runs). Deliberately *not* a bus component — core starts it before the bus exists, it registers no tools, and `core.spawn` cannot start it. Niffler adds one flag, `--max_payload <bytes>` (core passes 8388608), and on Linux it sets `PR_SET_PDEATHSIG` so no orphaned bus outlives its harness. There is nothing to install for it: `make doctor` reports `nats-server: OK (bundled, var/bin)` or says that `make build` builds it |
 
@@ -2472,8 +2472,8 @@ itself fails:
 The `hooks` component (off by default — an autostart flag, not a build one:
 `make build` compiles the binary like every component, so enabling it is
 `NIF_HOOKS_*` plus `spawn {name: "hooks", binary: "<root>/var/bin/hooks"}`)
-runs operator shell commands when selected bus events fire — the observe-only subset of CodeWhale's hooks
-(docs/research/CODEWHALE.md). A hook is a plain process: the event **payload** is piped to the command's
+runs operator shell commands when selected bus events fire — the observe half of CodeWhale's hooks
+(docs/research/CODEWHALE.md); the steering half is the `preToolUse` policy file described under [Steering: pre-tool policy](#steering-pre-tool-policy-nif_hooks_policy). An observe hook is a plain process: the event **payload** is piped to the command's
 stdin as pretty JSON — the envelope is stripped, and a message that is not
 an envelope passes through as raw bytes, so the hook reads the payload's
 fields at the top level (`jq -r .msg`, never `jq -r .payload.msg`) —
@@ -2481,9 +2481,11 @@ written to a temp file (`getTempDir()/niffler-hook-<pid>-<n>.json`, default
 permissions: treat it like a capture directory) and `cat` into the hook,
 never interpolated into the command line — failures and timeouts (default
 10s, max 60s) are logged and never fatal, and a payload is capped at 256 KB
-with a truncation marker appended. There is deliberately no steering/veto:
-approval decisions live in core's dispatch gate. It registers no tools at
-all — the interface is the environment and the bus — and with no matching
+with a truncation marker appended. The observer half never steers:
+approval decisions live in core's dispatch gate, and the `preToolUse` policy
+is a separate surface (below). It registers no model-facing tools — the
+interface is the environment and the bus, plus the hidden `hooks_preflight`
+oracle core's gate asks when a policy is configured — and with no matching
 `NIF_HOOKS_<SUBJECT>` set it logs `watching nothing, staying up` and keeps
 running.
 

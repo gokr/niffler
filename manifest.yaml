@@ -270,9 +270,10 @@ components:
     restart: on-failure
 
   # Event hooks (components/hooks/README.md): run operator shell commands on
-  # selected bus events (ev.session.*.turn, ev.log.>) — observe-only, JSON on
-  # stdin. Disabled by default: enable via NIF_HOOKS_* env + autostart, or
-  # spawn after boot.
+  # selected bus events (ev.session.*.turn, ev.log.>) with JSON on stdin, and
+  # (via NIF_HOOKS_POLICY) a preToolUse steering policy that can deny, ask or
+  # allow a dispatch. Disabled by default: enable via NIF_HOOKS_* env +
+  # autostart, or spawn after boot.
   - name: hooks
     build: {lang: nim, src: components/hooks/main.nim}
     binary: var/bin/hooks
