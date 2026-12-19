@@ -117,17 +117,20 @@ proc saveCachedTags(absFile: string, mtime: float, rel: string,
   except CatchableError:
     discard  # in-memory only
 
-proc census(ws: string): seq[string] =
+proc census(ws: string; pump: proc() = nil): seq[string] =
   ## Bounded source-file census of the workspace (extension coverage of the
   ## tags tiers: .nim/.nims, .go, .py, .ts, .js, .c/.h, .cpp/.hpp/.cc/.hh/
   ## .cxx/.hxx, .rs, .rb — see main.nim's walk below). Hidden dirs and known
   ## junk are
-  ## skipped; caps keep huge trees O(budget).
+  ## skipped; caps keep huge trees O(budget). `pump` is called between
+  ## directories so a long walk does not hold the component's pump (the Nim
+  ## SDK is single-threaded; tick() there serves another session's call).
   var deadline = epochTime() + WALK_BUDGET_SECS
   var stack = @[ws]
   while stack.len > 0 and result.len < WALK_MAX_FILES and
       epochTime() < deadline:
     let dir = stack.pop()
+    if pump != nil: pump()
     for kind, path in walkDir(dir, checkDir = true):
       if result.len >= WALK_MAX_FILES or epochTime() >= deadline: break
       case kind
@@ -153,16 +156,19 @@ proc relTo(ws, p: string): string =
   let r = if p.startsWith(ws): p[ws.len ..< p.len] else: p
   return r.strip(chars = {'/'}).replace('\\', '/')
 
-proc buildFor(ws: string, opts: ScoreOptions): MapStats =
+proc buildFor(ws: string, opts: ScoreOptions; pump: proc() = nil): MapStats =
   ## Census + cached tags + scored map, with the append gates' counts.
   ## Deterministic for identical repo state (sorted census, stable
   ## scoring), so the same workspace yields a byte-identical map — the
   ## append's cache-stability requirement. Tool and append share this;
   ## the gates are applied by the caller (appendCensusOk/gatePasses).
+  ## `pump` (tick) is called between files/directories: a large workspace
+  ## takes seconds to tag, and the component's pump is single-threaded.
   let wsAbs = absolutePath(ws)
-  let srcFiles = census(wsAbs)
+  let srcFiles = census(wsAbs, pump)
   if srcFiles.len == 0: return
   var tagsOf = proc(rel: string): seq[Tag] =
+    if pump != nil: pump()
     let abs = wsAbs / rel
     # Check before cache lookup: cached tags can disclose the same source.
     if isMasked(abs) or not fileExists(abs): return
@@ -238,7 +244,7 @@ proc hRepoMap(c: Component, args: JsonNode): JsonNode =
                           mentionedIdents: mentioned,
                           budgetTokens: budget)
   let t0 = epochTime()
-  let st = buildFor(absolutePath(ws), opts)
+  let st = buildFor(absolutePath(ws), opts, proc() = tick(c))
   let map = st.text
   let ms = ((epochTime() - t0) * 1000).int
   if map.len == 0:

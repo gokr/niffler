@@ -2,8 +2,9 @@
 ## or approve tools. Backends implement the System One JSON HTTP contract;
 ## Von is the first local runtime. No Python/model dependency in the harness.
 
-import std/[httpclient, json, os, osproc, strutils, tables, times, uri]
+import std/[json, os, osproc, strutils, tables, times, uri]
 import niffler/sdk
+import niffler/httpx
 
 let shadowMode = getEnv("NIF_JEV_SHADOW", "1").toLowerAscii() notin
   ["0", "false", "no", "off"]
@@ -67,17 +68,21 @@ proc askBackend(state, questions: JsonNode): JsonNode =
   let body = $(%*{"state": state, "model": getEnv("NIF_JEV_MODEL", "von-1.1"),
                  "questions": questions})
   if body.len > MaxBodyBytes: return errResult("decision request too large")
+  # Through the pumped curl seam: the advisory backend can take seconds, and
+  # a blocking httpclient call holds this component's single pump — every
+  # other session's jev call waits out the timeout beside it.
+  let r = httpRequire("POST", url, headers = @[("Content-Type", "application/json")],
+                      body = body, timeoutMs = 5000, maxRedirects = 0,
+                      maxBodyBytes = MaxBodyBytes)
+  if not r.ok:
+    return %*{"ok": false, "error": "decision backend unavailable: " & r.error,
+              "backendAbsent": true}
+  if r.status != 200:
+    return errResult("decision backend HTTP " & $r.status)
+  if r.truncated:
+    return errResult("decision backend response too large")
   try:
-    let client = newHttpClient("niffler-jev/0.1", timeout = 5000,
-                               maxRedirects = 0)
-    defer: client.close()
-    client.headers = newHttpHeaders({"Content-Type": "application/json"})
-    let response = client.request(url, httpMethod = HttpPost, body = body)
-    if response.code != Http200:
-      return errResult("decision backend HTTP " & $response.code)
-    if response.body.len > MaxBodyBytes:
-      return errResult("decision backend response too large")
-    let data = parseJson(response.body)
+    let data = parseJson(r.body)
     if data.kind != JObject or data{"answers"} == nil or
         data{"answers"}.kind != JObject:
       return errResult("decision backend returned no answers")

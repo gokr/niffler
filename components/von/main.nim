@@ -20,8 +20,8 @@
 ##   NIF_VON_POLL_MS idle interval (default 1000)
 ##   NIF_VON_BACKOFF_MAX_S  restart backoff cap (default 60)
 
-import std/[httpclient, json, os, osproc, strutils, times, uri]
-import niffler/[sdk, procutil]
+import std/[json, os, osproc, strutils, times]
+import niffler/[sdk, procutil, httpx]
 
 let binPath = getEnv("NIF_VON_BIN", getCurrentDir() / "var" / "jev-venv" / "bin" / "von").strip()
 let argsEnv = getEnv("NIF_VON_ARGS", "").strip()
@@ -51,15 +51,11 @@ proc say(level: string, msg: string, ctx: JsonNode = nil) =
 proc probeServing(): bool =
   ## Any HTTP answer at the endpoint counts as a Von being served — the
   ## launcher adopts it. No answer: connection refused/timeout → false.
-  try:
-    let client = newHttpClient("niffler-von/0.1", timeout = 1500,
-                               maxRedirects = 0)
-    defer: client.close()
-    client.headers = newHttpHeaders({"Content-Type": "application/json"})
-    discard client.request(endpoint(), httpMethod = HttpGet)
-    true
-  except CatchableError:
-    false
+  ## Through the pumped curl seam: this runs on the idle seam AND inside
+  ## von_status, so a blocking read would hold the component's pump for up to
+  ## 1.5 s at a time (and von_status is a tool call other sessions wait on).
+  let r = httpRequire("GET", endpoint(), timeoutMs = 1500, maxRedirects = 0)
+  r.ok and r.status > 0
 
 proc spawnVon() =
   ## Start the venv binary under setpriv --pdeathsig (kernel-enforced child

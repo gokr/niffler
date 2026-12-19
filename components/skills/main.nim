@@ -33,10 +33,11 @@
 ## Install/remove run no code — only SKILL.md trees are copied — but they
 ## do write outside var/, so both carry x-harness.approval.
 
-import std/[algorithm, httpclient, json, os, sequtils, streams, strutils,
+import std/[algorithm, json, os, sequtils, streams, strutils,
             tables, times, uri]
 import checksums/sha1
 import niffler/sdk
+import niffler/httpx
 import niffler/readscope
 import yaml
 
@@ -558,15 +559,19 @@ comp.tool(%*{"onDemand": true, "sessionId": true}):
 # online search (skills.sh registry — the same API `npx skills find` uses)
 
 proc searchRegistry(query, owner: string): JsonNode =
-  ## Search skills.sh; nil on failure. Fresh client per call — a stale
-  ## pooled connection (server closed it, e.g. after a 404) would hang
-  ## the next read forever.
-  let client = newHttpClient("niffler-skills/0.1", timeout = 30_000)
-  defer: client.close()
+  ## Search skills.sh; raises on failure. Through the pumped curl seam: a
+  ## blocking httpclient call holds this component's single pump for the
+  ## whole 30s timeout (every other session's skill call waits it out).
   var url = "https://skills.sh/api/search?q=" & encodeUrl(query) & "&limit=20"
   if owner.len > 0:
     url &= "&owner=" & encodeUrl(owner)
-  let data = client.getContent(url).parseJson()
+  let r = httpRequire("GET", url,
+                      headers = @[("Accept", "application/json")])
+  if not r.ok:
+    raise newException(IOError, r.error)
+  if r.status != 200:
+    raise newException(IOError, "skills.sh answered HTTP " & $r.status)
+  let data = r.body.parseJson()
   var items = newJArray()
   for s in data{"skills"}:
     let slug = s{"id"}.getStr("")

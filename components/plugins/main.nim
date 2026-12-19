@@ -30,8 +30,9 @@
 ## code: install/update/remove carry x-harness.approval, and core's own
 ## spawn/remove gate fires per component on top.
 
-import std/[httpclient, json, os, sequtils, strutils, times, uri]
+import std/[json, os, sequtils, strutils, times, uri]
 import niffler/sdk
+import niffler/httpx
 import versions
 
 let comp = newComponent("plugins", "0.1.0")
@@ -40,10 +41,6 @@ const githubApi = "https://api.github.com"
 const topic = "niffler-component"
 
 proc root(): string = rootDir()
-
-proc ghClient(): HttpClient =
-  result = newHttpClient("niffler-plugins/0.1", timeout = 30_000)
-  result.headers = newHttpHeaders({"Accept": "application/vnd.github+json"})
 
 # --------------------------------------------------------------------------
 # repo/ref plumbing
@@ -99,36 +96,34 @@ proc resolveTag(repo: string): string =
   ## server already closed — the normal answer for a release-less repo)
   ## would hang the next read on the same client.
   block releases:
-    let client = ghClient()
-    defer: client.close()
-    try:
-      let rel = client.getContent(githubApi & "/repos/" & repo &
-                                  "/releases/latest").parseJson()
-      result = rel{"tag_name"}.getStr("")
-    except CatchableError:
-      result = ""
+    let r = httpGetJson(githubApi & "/repos/" & repo & "/releases/latest")
+    if r.ok and r.status == 200:
+      try:
+        result = r.body.parseJson(){"tag_name"}.getStr("")
+      except CatchableError:
+        result = ""
   if result.len > 0: return
   block tags:
-    let client = ghClient()
-    defer: client.close()
-    try:
-      let list = client.getContent(githubApi & "/repos/" & repo &
-                                   "/tags?per_page=100").parseJson()
-      var names: seq[string]
-      if list != nil and list.kind == JArray:
-        for t in list:
-          names.add(t{"name"}.getStr(""))
-      result = latestVersionTag(names)
-    except CatchableError:
-      result = ""
+    let r = httpGetJson(githubApi & "/repos/" & repo & "/tags?per_page=100")
+    if r.ok and r.status == 200:
+      try:
+        let list = r.body.parseJson()
+        var names: seq[string]
+        if list != nil and list.kind == JArray:
+          for t in list:
+            names.add(t{"name"}.getStr(""))
+        result = latestVersionTag(names)
+      except CatchableError:
+        result = ""
 
 proc defaultBranch(repo: string): string =
-  let client = ghClient()
-  defer: client.close()
-  try:
-    let info = client.getContent(githubApi & "/repos/" & repo).parseJson()
-    result = info{"default_branch"}.getStr("main")
-  except CatchableError:
+  let r = httpGetJson(githubApi & "/repos/" & repo)
+  if r.ok and r.status == 200:
+    try:
+      result = r.body.parseJson(){"default_branch"}.getStr("main")
+    except CatchableError:
+      result = "main"
+  else:
     result = "main"
 
 # --------------------------------------------------------------------------
@@ -790,8 +785,6 @@ comp.tool(%*{"onDemand": true}):
     ## every query tried in "attempts", the winning one in "query", and
     ## sets "note" when results come from a relaxed query.
     const maxCalls = 6    # stay clear of GitHub's 10 searches/min (anon)
-    let client = ghClient()
-    defer: client.close()
 
     var calls = 0
     var tried: seq[JsonNode] = @[]  # one entry per query actually sent
@@ -805,10 +798,17 @@ comp.tool(%*{"onDemand": true}):
       inc calls
       let q = "topic:" & topic &
               (if terms.len > 0: " " & terms.join(" ") else: "")
+      # A GitHub search: through the pumped curl seam so a slow (or
+      # rate-limited) lookup cannot hold every other session's call to this
+      # component for its 30s timeout.
+      let r = httpGetJson(githubApi & "/search/repositories?q=" &
+                          encodeUrl(q) & "&per_page=20&sort=stars")
+      if not r.ok:
+        apiErr = r.error
+        tried.add(%*{"query": q, "error": r.error})
+        return -1
       try:
-        let resp = client.getContent(
-          githubApi & "/search/repositories?q=" & encodeUrl(q) &
-          "&per_page=20&sort=stars").parseJson()
+        let resp = r.body.parseJson()
         let n = resp{"total_count"}.getInt(0)
         tried.add(%*{"query": q, "results": n})
         if n > 0 and items == nil:

@@ -5,10 +5,11 @@
 ## buffers. Arbitrary publishing is event-only and approval-gated; arbitrary
 ## service requests are separately approval-gated by core.
 
-import std/[algorithm, base64, httpclient, json, monotimes, os, sequtils,
+import std/[algorithm, base64, json, monotimes, os, sequtils,
             strutils, tables, times, unicode]
 import regex
 import niffler/sdk
+import niffler/httpx
 import niffler/configowner
 import niffler/maskedtools
 import ../../sdk/dotenv
@@ -749,15 +750,16 @@ comp.tool(%*{"approval": "always", "onDemand": true}):
       return errResult("no NATS monitoring endpoint; set NIF_OBSERVE_MONITOR_URL or let core spawn the bus")
     try:
       proc fetch(path: string): JsonNode =
-        var client = newHttpClient()
-        client.timeout = 3000
-        try:
-          let response = client.get(url & path)
-          if not response.status.startsWith("200"):
-            raise newException(IOError, path & ": " & response.status)
-          result = response.body.parseJson()
-        finally:
-          client.close()
+        # Through the pumped curl seam: the monitor HTTP read must not hold
+        # this component's single pump (observe is on every event tap).
+        let r = httpRequire("GET", url & path,
+                            headers = @[("Accept", "application/json")],
+                            timeoutMs = 3000)
+        if not r.ok:
+          raise newException(IOError, path & ": " & r.error)
+        if r.status < 200 or r.status >= 300:
+          raise newException(IOError, path & ": HTTP " & $r.status)
+        result = r.body.parseJson()
 
       let subscriptions = fetch("/subsz?subs=1&limit=1024")
       let list = subscriptions{"subscriptions_list"}
