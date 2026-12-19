@@ -900,10 +900,17 @@ proc pumpTaps*(c: Component, maxMessages: int): int =
       continue
     while result < maxMessages:
       var msg: ptr natsMsg
-      # bounded wait: a blocking NextMsg here would freeze a caller that
-      # pumps taps from inside a handler (agent_wait) when the queue is
-      # empty, and freeze requestEnvelope for tap-owning components
-      let st = natsSubscription_NextMsg(addr msg, binding.sub, 25)
+      # A NON-BLOCKING poll (1ms, the same bound the main loop uses), not a
+      # comfortable 25ms wait. pumpTaps runs at the top of every pumped wait
+      # — each requestEnvelope iteration, each tick() in a sleep loop — and a
+      # tap subscription with nothing queued sleeps the caller for the whole
+      # budget per binding. Measured with 25ms on `agent` (two taps): every
+      # comp.request paid ~100ms of pure sleep, so a parent turn's chain of
+      # store reads and session probes stretched past the child runner's idle
+      # retirement and lost the queued continuation of a settled job
+      # (t_agentcont, t_agentwake). Nothing is lost by polling briefly: a tap
+      # is a queue, and the next iteration reads whatever arrived meanwhile.
+      let st = natsSubscription_NextMsg(addr msg, binding.sub, 1)
       if st != NATS_OK:
         break
       inc result

@@ -84,7 +84,21 @@ proc main() =
     sleep(200)
   check("core up", coreUp)
 
+  # Wake-budget gates: one marker file per staggered child, handed to the
+  # stub component so the TEST decides when each child settles. Three plain
+  # `sleep N` calls only stagger if the bash component runs one command at a
+  # time — it does not (the SDK pump serves a queued command while another
+  # waits), so the sleeps overlapped and all three settlements landed at once.
+  # The gate file is the order this scenario actually means.
+  var gates: seq[string]
+  for i in 0 ..< 3:
+    let g = root / "var" / ("wake-gate-" & $i)
+    if fileExists(g): removeFile(g)
+    gates.add(g)
   let ctxProc = startComponent(ctxBin, url, root = root,
+                               extra = [("NIF_WAKE_GATE_0", gates[0]),
+                                        ("NIF_WAKE_GATE_1", gates[1]),
+                                        ("NIF_WAKE_GATE_2", gates[2])],
                                logFile = root / "var" / "test-logs" / "ctxtest.log")
   defer:
     if ctxProc.running():
@@ -210,12 +224,38 @@ proc main() =
   discard call(nc, "core", "session",
                %*{"sessionId": budgetParent, "content": "go"}, 120_000)
 
-  var budgetWakes = 0
-  for i in 0 ..< 320:
-    budgetWakes = wakeMessages(budgetParent).len
-    if budgetWakes >= 2 and notices(budgetParent).len >= 3:
-      break
-    sleep(250)
+  # Release the three children ONE AT A TIME, and wait for each settlement to
+  # be FOLDED (acked — the wake turn that folded it has finished) before
+  # releasing the next. Waiting only for the wake MARKER message would release
+  # the next child while that turn was still running: its notice would then be
+  # folded into the same turn and no second wake would ever be needed.
+  proc waitNotices(parent: string; n: int; secs = 60): bool =
+    for _ in 0 ..< secs * 4:
+      if notices(parent).len >= n: return true
+      sleep(250)
+    notices(parent).len >= n
+  proc waitFolded(parent: string; n: int; secs = 60): bool =
+    for _ in 0 ..< secs * 4:
+      var acked = 0
+      for v in notices(parent):
+        if v{"ackedAt"} != nil: inc acked
+      if acked >= n: return true
+      sleep(250)
+    false
+
+  writeFile(gates[0], "go")
+  check("first child settled", waitNotices(budgetParent, 1))
+  check("first settlement woke the idle parent", waitFolded(budgetParent, 1))
+  writeFile(gates[1], "go")
+  check("second child settled", waitNotices(budgetParent, 2))
+  check("the second settlement woke the parent again",
+        waitFolded(budgetParent, 2))
+  # The third settlement must be declined by the spent budget (notice left
+  # pending); give its attempt time to land before asserting.
+  writeFile(gates[2], "go")
+  check("three children settled", waitNotices(budgetParent, 3))
+  sleep(3000)
+  let budgetWakes = wakeMessages(budgetParent).len
   check("two wakes fired", budgetWakes == 2, $budgetWakes)
   let budgetNotices = notices(budgetParent)
   check("three children settled", budgetNotices.len == 3, $budgetNotices.len)

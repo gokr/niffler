@@ -9,7 +9,7 @@
 ##   bogus lease, and one targeting a hidden core tool. The evidence comes
 ##   back in the tool result so the test can assert on all three.
 
-import std/[json, os, sequtils, strutils, tables, times]
+import std/[json, os, osproc, sequtils, strutils, tables, times]
 import natsnim
 import niffler/sdk
 
@@ -138,21 +138,36 @@ comp.tool(%*{"hidden": true}):
           sleep(8000)
           return %*{"content": "slow-done"}
         return %*{"content": "slow-done"}
-      # wake-budget children (tests/t_agentwake.nim): the delay is a BASH
-      # sleep, so the stub stays free to serve the parent's wake turns while
-      # the children wait — and the per-task seconds stagger settlements so
-      # each wake turn drains exactly one notice before the next lands.
+      # wake-budget children (tests/t_agentwake.nim): the TEST decides when
+      # each child settles, through a marker FILE named in the task.
+      #
+      # The wait is a sequence of SHORT tool rounds, not one blocking bash
+      # command. A command that waits for the gate (`while [ ! -e gate ]`)
+      # holds the bash component's handler for as long as the gate stays
+      # shut, and the SDK pump serves a queued command re-entrantly inside
+      # it: three children waiting that way NEST, the youngest wait sits on
+      # top of the stack and blocks the other two until its own 120s timeout
+      # — the opposite of the one-at-a-time order the budget counts. A short
+      # `sleep 0.4` round returns at once, so every child's gate check runs
+      # promptly and the test's ordering is the ordering that happens.
       if messages != nil and ($messages).contains("WAKE_STAGGER"):
-        if stage == 0:
+        var gate = ""
+        block:
           let text = ($messages)
           let at = text.find("WAKE_STAGGER ")
-          var secs = "2"
           if at >= 0:
             let start = at + "WAKE_STAGGER ".len
             var stop = start
-            while stop < text.len and text[stop] in {'0' .. '9'}: inc stop
-            if stop > start: secs = text[start ..< stop]
-          return toolCall("t1", "bash", %*{"command": "sleep " & secs})
+            while stop < text.len and text[stop] notin {' ', '"', '\n', '\\'}: inc stop
+            if stop > start: gate = text[start ..< stop]
+        if gate.startsWith("/"):
+          if fileExists(gate) or stage >= 200:
+            return %*{"content": "wake-stagger-done"}
+          return toolCall("g" & $stage, "bash", %*{"command": "sleep 0.4"})
+        # legacy numeric form (seconds): one sleep, then done
+        if stage == 0:
+          return toolCall("t1", "bash",
+            %*{"command": "sleep " & (if gate.len > 0: gate else: "2")})
         return %*{"content": "wake-stagger-done"}
       # slow child whose delay is a TOOL call (bash sleep 30 + a marker
       # touch): the stop must abandon the in-flight dispatch immediately
@@ -544,14 +559,15 @@ comp.tool(%*{"hidden": true}):
           return %*{"content": "hold-first"}
         return %*{"content": "notice-parent-done"}
       if sessionId == "ntc-budget":
-        # wake-budget parent (tests/t_agentwake.nim): three children whose
-        # settlements are STAGGERED by their own bash sleeps (2s/5s/8s) — the
-        # stub stays free, so each wake turn completes before the next child
-        # settles and the consecutive-wake budget is exercised cleanly.
+        # wake-budget parent (tests/t_agentwake.nim): three children, each
+        # waiting on its own marker file so the TEST staggers the settlements
+        # (0=no gate → legacy sleep form). One wake turn then drains exactly
+        # one notice before the next child settles.
         if stage < 3:
-          return toolCall("t" & $stage, "agent_spawn",
-                          %*{"task": "WAKE_STAGGER " & $(2 + stage * 3) &
-                                     " take your time"})
+          let gate = getEnv("NIF_WAKE_GATE_" & $stage, "")
+          let task = if gate.len > 0: "WAKE_STAGGER " & gate & " take your time"
+                     else: "WAKE_STAGGER " & $(2 + stage * 3) & " take your time"
+          return toolCall("t" & $stage, "agent_spawn", %*{"task": task})
         return %*{"content": "notice-parent-done"}
       if stage == 0:
         let task = if sessionId == "ntc-fail":
