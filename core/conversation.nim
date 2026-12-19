@@ -7054,7 +7054,9 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
     # NIF_PROFILE keeps its name for one more release so deployments do not
     # have to change an env var in the same commit as the binary.
     let profileName =
-      if hasToolset: args{"toolset"}.getStr("")
+      # Branch creation precedes the first runner, but is already a birth.
+      if header{"branchToolset"} != nil: header{"branchToolset"}.getStr("")
+      elif hasToolset: args{"toolset"}.getStr("")
       elif hasProfile: args{"profile"}.getStr("")
       else: getEnv("NIF_TOOLSET", getEnv("NIF_PROFILE", ""))
     entry.exposure = loadToolExposure(ct, sessionId, profileName)
@@ -8058,11 +8060,19 @@ proc pumpCoreCalls*(ct: CoreTools, sub: ptr natsSubscription) =
           "session_prepare", "sandbox_inherit",
           "session_info", "conversation_list", "activity_list", "prompt_preview",
           "context_status", "doctor", "admission_get",
-          "conversation_delete", "toolset", "profile", "core_config":
+          "conversation_delete", "toolset", "profile", "core_config",
+          "session_branch":
         let r = ct.handleCoreTool(env.tool, env.args)
         if r{"error"} != nil:
-          raise newException(ValueError, r{"error"}.getStr("core tool error"))
-        resp = resultEnvelope(env.id, r)
+          # A core tool that names a refusal CODE (`branch-boundary-invalid`,
+          # `no-completed-turn`, …) gets it on the envelope, so a client can
+          # route on the code instead of parsing prose. Without a code the
+          # historical "boom" stands.
+          let code = r{"code"}.getStr("")
+          resp = errorEnvelope(env.id, (if code.len > 0: code else: "boom"),
+                               r{"error"}.getStr("core tool error"))
+        else:
+          resp = resultEnvelope(env.id, r)
       of "invoke":
         let r = ct.dispatchToolCall(env.tool, env.args)
         resp = resultEnvelope(env.id, r)

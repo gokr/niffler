@@ -183,6 +183,31 @@ proc newCatalog*(nc: NatsConnection): Catalog =
       },
       "x-harness": {"onDemand": true, "effect": "read", "replay": "safe"}
     }))
+  coreReg.tools.add(ToolReg(name: "session_branch", component: "core",
+    schema: %*{
+      "type": "object",
+      "description": "Client-only: branch a conversation at a completed-turn boundary — create a NEW root conversation whose history is the replay-valid prefix of the source up to that turn (no model call, no token spend). The derived conversation continues like any other and can be branched again; its provenance is recorded in sessionmeta.origin and reported by session_info.",
+      "properties": {
+        "sessionId": {"type": "string", "description": "The conversation to branch FROM (conv-*)"},
+        "from": {"type": ["integer", "string"],
+                 "description": "The completed-turn boundary to cut at: a 1-based completed-turn ordinal, or a message id that ENDS a completed turn. Omit for the newest completed turn."},
+        "title": {"type": "string", "description": "Optional title for the derived conversation (default: the source's title)"},
+        "cwd": {"type": "string", "description": "If provided, must match the source workspace"},
+        "model": {"type": "string"}, "provider": {"type": "string"},
+        "thinking": {"type": "string"}, "toolset": {"type": "string"},
+        "profile": {"type": "string", "description": "Optional toolset name for the derived conversation (resolved on its first call, frozen there)"}
+      },
+      "required": ["sessionId"],
+      # HIDDEN client tool, like `session` and `agent_fork` (issue #67 asks
+      # for the decision to be explicit). Branching rewinds a CONVERSATION and
+      # creates a new root one: that is a human/client operation on their own
+      # history, reached over svc.core.call exactly like `session`. A model
+      # does not need it (it cannot start a turn in a new conversation without
+      # the client opening it) and letting it fork other conversations would
+      # rewrite the human's conversation list for no model-side benefit.
+      "x-harness": {"hidden": true, "writes": {"none": true},
+                    "effect": "write"}
+    }))
   coreReg.tools.add(ToolReg(name: "session_info", component: "core",
     schema: %*{
       "type": "object",

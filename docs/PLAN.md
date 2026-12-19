@@ -648,8 +648,9 @@ Deferred on purpose, so this plan is not read as a wish list: goal/loop
 autonomy (the OBJECTIVE RECORD shipped as issue #52; what stays deferred is
 autonomous looping driven by it), memory retrieval beyond what shipped pending
 real-use evidence,
-checkpoints and rewind, ACP endpoint, MCP per-conversation scoping, OS keyring,
-team/mailbox. Memory's text recall, semantic retrieval, settings domain and
+workspace checkpoints and rewind (issue #39; the conversation half, issue #67,
+shipped as `session_branch`), ACP endpoint, MCP per-conversation scoping, OS
+keyring, team/mailbox. Memory's text recall, semantic retrieval, settings domain and
 visibility records are implemented; its outstanding item is validation and
 calibration, not code.
 
