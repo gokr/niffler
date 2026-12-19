@@ -119,6 +119,16 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Traditional Chinese. The measured benchmark rows stay labelled 0.6.0,
   because that is the version they were captured on.
 
+- **`models_list` can return a provider's full live catalog.** The page cap
+  was 500, sized for the models.dev baseline, but an `x-models-source` plugin
+  can publish well over 1,000 ids (the Opper integration reports roughly
+  1,500 chat models). A picker that asks for `limit: 500` and holds no cursor
+  silently lost every id sorted past the 500th. The cap is now 5000; the
+  reply is still bounded by `maxResultBytes`, which trims and reports
+  `truncated: true` when the page cannot fit the bus payload. The tool's
+  input schema maximum and `docs/MANUAL.md` are updated to match, and a unit
+  test pins both the raised ceiling and a 650-row page.
+
 ## [0.7.0] — 2026-12-11
 
 Niffler 0.7.0 makes autonomous work easier to trust and easier to steer. A
