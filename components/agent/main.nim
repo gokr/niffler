@@ -389,6 +389,21 @@ var cancelledSessions: seq[tuple[sessionId: string, at: float]]
 proc drainCancels(mySession: string): bool =
   ## Poll the cancel.agent subscription (non-blocking). Returns true when a
   ## fresh cancel targets mySession — the caller cancels its child turn.
+  ##
+  ## The STASH is checked for mySession first: handlers are re-entered from
+  ## this component's own wait loop (sdk onWait/tick, bounded by
+  ## maxReentrantDepth — requestChildTurn pumps calls while agent_run waits),
+  ## so a nested handler can drain this subscription while the OUTER turn's
+  ## cancel arrives and get stashed for a "queued call" — the outer child
+  ## turn is already running and would never look at the stash. Consuming it
+  ## here keeps cancellation honest under re-entrancy, exactly as bash and
+  ## builder do.
+  if mySession.len > 0:
+    cancelledSessions.keepItIf(epochTime() - it.at <= cancelFreshSeconds)
+    for i in 0 ..< cancelledSessions.len:
+      if cancelledSessions[i].sessionId == mySession:
+        cancelledSessions.delete(i)
+        return true
   if cancelSub == nil:
     let st = natsConnection_SubscribeSync(addr cancelSub, comp.nc.conn,
                                           "cancel.agent")

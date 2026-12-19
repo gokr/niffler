@@ -210,6 +210,14 @@ proc auxiliaryChat(c: Component, args: JsonNode, sessionId, cancelId: string,
     if cancelRequested(cancelSub, sessionId):
       publishCancel(c, cancelId)
       raise newException(IOError, "compaction cancelled")
+    # The pump is single-threaded: a compaction summary can run for minutes
+    # (the schema ceiling is 600s), and without pumping here another
+    # conversation's compaction_propose would sit in the NATS queue for the
+    # whole summary. tick() serves queued calls re-entrantly (bounded by
+    # maxReentrantDepth) and keeps taps current. This component has no
+    # module-level mutable state (main() owns everything), so a nested
+    # handler cannot clobber the outer wait.
+    tick(c)
     var msg: ptr natsMsg
     let ns = natsSubscription_NextMsg(addr msg, replySub, 25)
     if ns == NATS_OK:

@@ -244,6 +244,14 @@ type Instance = ref object
   buf: string                # inbound frame buffer (partial frames)
   errTail: string            # last STDERR_TAIL bytes of server stderr
   created: MonoTime          # for LRU eviction
+  pendingReplies: Table[int, JsonNode]
+                             ## Replies that arrived while another request was
+                             ## waiting on this same server (no longer only
+                             ## one in-flight request per instance: a handler
+                             ## blocked in readFrame pumps the component, so a
+                             ## nested call re-enters and issues its own
+                             ## request on the same h). Indexed by JSON-RPC id
+                             ## and reclaimed by the waiter that owns the id.
 
 var gInstances = initOrderedTable[string, Instance]()
 var comp: Component   ## forward-declared: the wait loops below pump through it
@@ -412,11 +420,24 @@ proc pump(h: Instance, timeoutMs: int): bool =
       h.buf.add(s)
       return true
 
-proc readFrame(h: Instance, timeoutMs: int, quiet = false): JsonNode =
+proc readFrame(h: Instance, timeoutMs: int, quiet = false,
+               expectId = -1): JsonNode =
   ## One LSP frame (headers + JSON body), assembled across partial reads.
   ## quiet=true returns nil on timeout instead of raising (diagnostics settle).
+  ##
+  ## expectId >= 0 is the reply the caller is waiting for. Two requests can be
+  ## in flight on one server now — readFrame pumps the component while it
+  ## waits, so a queued call for the SAME server re-enters and calls request().
+  ## A reply whose id is not ours belongs to the other waiter: stash it in
+  ## pendingReplies (reclaimed at the top of this loop, or by its owner's next
+  ## readFrame) instead of discarding it, which used to lose the nested
+  ## caller's answer and leave it waiting out its whole timeout.
   let deadline = getMonoTime() + initDuration(milliseconds = timeoutMs)
   while true:
+    if expectId >= 0 and h.pendingReplies.hasKey(expectId):
+      result = h.pendingReplies[expectId]
+      h.pendingReplies.del(expectId)
+      return
     let hdrEnd = h.buf.find("\r\n\r\n")
     if hdrEnd >= 0:
       var contentLen = -1
@@ -440,6 +461,11 @@ proc readFrame(h: Instance, timeoutMs: int, quiet = false): JsonNode =
         if frame{"method"} != nil and frame{"id"} != nil:
           h.answerServerRequest(frame)
           continue
+        let fid = frame{"id"}
+        if not frame.hasKey("method") and fid != nil and fid.kind == JInt:
+          if expectId < 0 or fid.getInt() != expectId:
+            h.pendingReplies[fid.getInt()] = frame
+            continue
         return frame
     let remaining = inMilliseconds(deadline - getMonoTime())
     if remaining <= 0:
@@ -472,7 +498,7 @@ proc request(h: Instance, meth: string, params: JsonNode,
   let id = h.nextId
   h.sendMsg(%*{"jsonrpc": "2.0", "id": id, "method": meth, "params": params})
   while true:
-    let frame = h.readFrame(timeoutMs)
+    let frame = h.readFrame(timeoutMs, expectId = id)
     if frame{"id"}.getInt(-1) == id and
         (frame.hasKey("result") or frame.hasKey("error")):
       if frame{"error"} != nil:
