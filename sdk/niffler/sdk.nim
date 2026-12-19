@@ -351,13 +351,7 @@ const maxReentrantDepth* = 8
 
 proc request*(c: Component, componentName, toolName: string, args: JsonNode,
               timeoutMs: int = 5000): JsonNode =
-  ## Call a tool on another component (request/reply over the bus).
-  ## Returns the result value; raises on timeout or error envelope.
-  ##
-  ## Polls the reply inbox instead of natsConnection_Request: the blocking
-  ## form would hold this component's single pump for the whole round trip,
-  ## so every other session's call to THIS component waits out the request.
-  ## requestEnvelope already polls and pumps — reuse it.
+  ## Polls the reply inbox via requestEnvelope (no natsConnection_Request).
   let subject = "svc." & componentName & ".call"
   let env = callEnvelope(toolName, args, c.name)
   let reply = c.requestEnvelope(subject, env, timeoutMs)
@@ -556,7 +550,13 @@ proc requestEnvelope*(c: Component, subject: string, env: Envelope,
     # another session's call waits out this request's whole timeout.
     discard c.pumpTaps(100)
     discard c.pumpCallsReentrant(4)
-    let st = natsSubscription_NextMsg(addr msg, subscription, 0)
+    # A POSITIVE poll budget, not 0: natsnim's nextMsg(0) "never waits" and
+    # does not read the socket, so the reply only landed when some other
+    # subscription's poll happened to drive the read — which is why this
+    # worked for components with taps and failed silently for a store read
+    # issued from inside a handler (t_evidence: adjudicateSettlement's
+    # storeListAll timed out and the adjudication block went missing).
+    let st = natsSubscription_NextMsg(addr msg, subscription, 20)
     if st == NATS_OK:
       break
     if st != NATS_TIMEOUT:
@@ -565,7 +565,6 @@ proc requestEnvelope*(c: Component, subject: string, env: Envelope,
     if getMonoTime() >= deadline:
       raise newException(IOError,
         "request " & subject & " timed out after " & $timeoutMs & "ms")
-    sleep(1)
   discard c.pumpTaps(100)
   defer: natsMsg_Destroy(msg)
   result = decode(messageData(msg))

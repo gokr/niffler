@@ -225,6 +225,16 @@ var
   # gFollows; these globals only schedule WHO judges next.
   gEvaluating = false
   gPending = false
+  gRefreshingKnowledge = false
+    ## True while a turn-start knowledge refresh is on the stack. The refresh
+    ## issues bus requests, and a request PUMPS taps (the pump is
+    ## single-threaded: a waiting handler must serve queued work). A nested
+    ## toolcall event would otherwise evaluate against the PRE-refresh
+    ## knowledge and steer with the global tool set instead of the session's
+    ## own allowlisted exposure (tests/t_expert s2: git_diff must be
+    ## suppressed as not session-visible). Events still record their
+    ## activity; evaluation simply waits for the refresh to land.
+
   gLastEval = default(MonoTime)
   # lifetime diagnostics (bounded counts only; never transcript content)
   gJudgments = 0
@@ -694,6 +704,9 @@ proc maybeEvaluate(comp: Component, sessionId: string) =
   if gEvaluating:
     gPending = true
     return
+  if gRefreshingKnowledge:
+    gPending = true
+    return
   let now = getMonoTime()
   if gLastEval != default(MonoTime) and
       now - gLastEval < initDuration(milliseconds = EvalCooldownMs):
@@ -741,8 +754,38 @@ proc onSessionEvent(comp: Component, subject: string, data: string) =
       # BEFORE the session's first turn had no exposure to snapshot at
       # follow time and must rebuild once it exists.
       resetFrame(f, p{"turnId"}.getStr(""), p{"content"}.getStr(""))
-      refreshKnowledge(comp, sid, f)
+      # Publish the frame BEFORE refreshing knowledge. The refresh issues bus
+      # requests, and a request now PUMPS (sdk/niffler/sdk.nim: the pump is
+      # single-threaded, so a handler that waits must serve queued work —
+      # taps included). A nested event for this same session therefore reads
+      # and writes gFollows[sid] WHILE this handler is still on the stack:
+      # holding the frame in this local `f` meant the nested toolcall saw
+      # turnId == '' (skipped its judgment) and the assignment after the
+      # refresh then threw the nested updates away. Write first, re-read after.
       gFollows[sid] = f
+      var refreshed = gFollows[sid]
+      gRefreshingKnowledge = true
+      try:
+        refreshKnowledge(comp, sid, refreshed)
+      finally:
+        gRefreshingKnowledge = false
+      # Merge, never clobber: keep whatever nested events recorded meanwhile.
+      var current = gFollows[sid]
+      current.knowledge = refreshed.knowledge
+      current.knowledgeVersion = refreshed.knowledgeVersion
+      current.knowledgeSet = refreshed.knowledgeSet
+      current.knowledgeAllowlist = refreshed.knowledgeAllowlist
+      current.liveTools = refreshed.liveTools
+      current.discoverable = refreshed.discoverable
+      current.discovered = refreshed.discovered
+      current.skillsLoaded = refreshed.skillsLoaded
+      current.prefixChars = refreshed.prefixChars
+      gFollows[sid] = current
+      # A nested event asked to judge while the knowledge was stale: judge
+      # now, against the rebuilt exposure.
+      if gPending and not gEvaluating and not gRefreshingKnowledge:
+        gPending = false
+        maybeEvaluate(comp, sid)
     else:
       # turn done: drop everything — no advice may cross a turn boundary
       clearFrame(f)
