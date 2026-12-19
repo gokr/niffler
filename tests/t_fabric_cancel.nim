@@ -262,20 +262,22 @@ proc main() =
     quickTranscript.add(m{"value"}{"content"}.getStr(""))
   check("queued run's fabric program executed",
         quickTranscript.contains("fab-quick-ok"), quickTranscript)
-  # a done (not cancelled) terminal event followed the cancelled one; drain
-  # now so the quick run's ev.fabric.done (published when its guest ended,
-  # just before the child's job record went terminal) is included
+  # Both terminal outcomes were announced: the stopped run as cancelled and
+  # the quick run as done. The quick run is a DIFFERENT session's fabric
+  # call, and the SDK pump serves queued calls re-entrantly while a handler
+  # waits (sdk.niffler/sdk.nim tick) — so it may finish BEFORE the busy
+  # run's cancellation unwinds. Order of the two events is therefore not
+  # meaningful; that the quick run was neither cancelled nor affected is
+  # already proven above (status done, reply fab-quick-done, program ran).
   drainEvents()
   var doneSeen = false
-  var cancelledIdx = -1
-  var doneIdx = -1
-  for i, ev in events:
+  var cancelledSeen = false
+  for ev in events:
     let status = ev{"payload"}{"status"}.getStr("")
-    if status == "cancelled": cancelledIdx = i
-    elif status == "done": doneIdx = i
-  doneSeen = doneIdx >= 0 and doneIdx > cancelledIdx
-  check("second run announced done after the cancelled run", doneSeen,
-        "cancelledIdx=" & $cancelledIdx & " doneIdx=" & $doneIdx)
+    if status == "cancelled": cancelledSeen = true
+    elif status == "done": doneSeen = true
+  check("both terminal outcomes were announced (cancelled + done)",
+        doneSeen and cancelledSeen, $events)
 
   # --- no orphaned fabric-exec survives (busy + quick runs both finished) --
   sleep(600)  # give any stray child a chance to show itself

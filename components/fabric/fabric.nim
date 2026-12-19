@@ -59,6 +59,19 @@ var cancelledSessions: seq[tuple[sessionId: string, at: float]]
 proc drainCancels(mySession: string): bool =
   ## Poll the cancel side-channel (non-blocking). Returns true when a fresh
   ## cancel targets mySession — the caller terminates its guest run.
+  ##
+  ## The STASH is checked for mySession first: handlers are re-entered from
+  ## this component's own wait loop (sdk/niffler/sdk.nim tick, bounded by
+  ## maxReentrantDepth), so a nested fabric handler can drain this
+  ## subscription while the OUTER session's cancel arrives and get stashed
+  ## for a "queued call" — the outer run is already going and would never
+  ## look at the stash. Consuming it here keeps cancellation honest.
+  if mySession.len > 0:
+    cancelledSessions.keepItIf(epochTime() - it.at <= cancelFreshSeconds)
+    for i in 0 ..< cancelledSessions.len:
+      if cancelledSessions[i].sessionId == mySession:
+        cancelledSessions.delete(i)
+        return true
   if cancelSub == nil:
     let st = natsConnection_SubscribeSync(addr cancelSub, comp.nc.conn,
                                           "cancel.>")
@@ -402,6 +415,11 @@ proc runExecutor(subject, lease, code: string, strings: JsonNode,
     ## concurrency). Returns when every slot is free or the deadline hits.
     while inFlight.len > 0 and resultJ == nil:
       checkCancel()
+      # The pump is single-threaded: while this handler waits on the guest or
+      # its nested calls, it is the only thing that can serve another
+      # session's queued fabric call. tick() serves it re-entrantly (bounded
+      # by maxReentrantDepth) and keeps taps current.
+      tick(comp)
       drainPipeFrames()
       if resultJ != nil: break
       var progressed = false
@@ -451,6 +469,10 @@ proc runExecutor(subject, lease, code: string, strings: JsonNode,
     p.inputStream.flush()
     while resultJ == nil:
       checkCancel()
+      # Same reason as in pumpInFlight: a 5-minute guest run must not hold
+      # every other session's fabric call in the NATS queue. tick() serves
+      # queued calls re-entrantly and keeps taps current.
+      tick(comp)
       drainPipeFrames()
       if resultJ != nil: break
       if inFlight.len > 0:
