@@ -2019,7 +2019,16 @@ instead of calling `natsConnection_Request`, and a hand-rolled wait loop calls
 `tick(comp)` per slice (`components/processes`). Re-entrancy stacks handlers on
 one thread, not parallel goroutines: module-level single-slot globals that a
 wrapper publishes for its handler must save/restore, and the SDK saves/restores
-`c.sessionContext` around every dispatch. Its initial NATS connection retries
+`c.sessionContext` around every dispatch. A **check-then-act sequence over
+shared state** (decide from a table, then persist the decision through a bus
+call, which pumps) runs inside `withExclusive`: a nested handler then serves no
+queued call until the section ends — `locks`' `lock_acquire`/`lock_release`
+are the worked example, since a nested acquire between its conflict check and
+its table update would grant the same path twice. HTTP handlers use
+`sdk/niffler/httpx` (one request through `curl`, which `runArgv`'s wait loop
+pumps) instead of `std/httpclient`, which blocks the thread and holds the
+pump; `plugins`, `skills`, `observe`, `jev` and `von` do. `tests/t_sdk_pump`
+pins both seams against a real component. Its initial NATS connection retries
 for up to 60 seconds while the bus is binding, then fails into the supervisor's
 normal backoff; shutdown interrupts that wait. A component may explicitly own native concurrency when replicas do not
 fit: prefer `std/threads` + `std/locks` for long-lived/shared-state Nim workers,
@@ -2027,7 +2036,11 @@ use `taskpools` for isolated jobs, and never use `asyncdispatch`. In Go,
 ordinary `Tool` handlers remain exclusive; an audited handler can use
 `ToolConcurrent` (bounded to 16 in flight by default, configurable through
 `ConcurrentLimit`). Concurrent handlers must synchronize shared state and must
-not synchronously call a serialized tool on their own component. Dispatch is
+not synchronously call a serialized tool on their own component. Both store
+engines (`store-sqlite`, `store-tidb`) register their reads (`get`, `list`,
+`search`, `instance_list`) as `ToolConcurrent` and open a real connection pool,
+so a slow query cannot hold every other session's lookups; writes stay on the
+serial lane, so two write transactions never contend. Dispatch is
 scheduled by a per-component delivery loop: a NATS callback only enqueues, so
 a long handler (a streaming chat) can never stall delivery of unrelated
 calls, and a serialized handler starts only when no concurrent handler is

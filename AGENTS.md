@@ -93,7 +93,17 @@ working in every language.
     save/restore (`defer`), and `c.sessionContext` is saved/restored by the
     SDK around every dispatch for exactly this reason. A per-call counter
     that is RESET at the handler's start is the subtle one: resetting it while
-    an outer call is mid-flight corrupts the outer call.
+    an outer call is mid-flight corrupts the outer call. A **check-then-act**
+    sequence over shared state (decide from a table, then persist through a
+    bus call, which pumps) goes inside `withExclusive` — a nested handler then
+    serves no queued call until it ends (`locks`' acquire/release; a nested
+    acquire between the conflict check and the table update would grant the
+    same path twice). `tests/t_sdk_pump` pins both seams.
+  - **HTTP from a handler goes through `niffler/httpx`** (one `curl` request
+    through `runArgv`'s pumped wait loop), never `std/httpclient`, which
+    blocks the thread and holds the pump (`plugins`, `skills`, `observe`,
+    `jev`, `von`). CPU-bound loops yield with `tick(comp)` between units of
+    work (`repomap` per file/directory).
   - The other option is `replicas: N` in the manifest (stateless or externally
     coordinated components — `grep` runs 4). Do not replicate a component
     holding single-writer state (`store`, `locks`), and do not replicate one
