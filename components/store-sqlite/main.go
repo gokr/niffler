@@ -118,12 +118,17 @@ func main() {
 	comp := sdk.New("store", "0.1.0").RequireAdmission()
 	comp.
 		Tool("store_claim", claimSchema(), claimHandler(db.DB, db.owner)).
-		Tool("instance_list", instanceSchema(false), instanceListHandler(db.DB)).
+		// Reads are concurrent: a slow search or a 1000-row list must not
+		// block every other session's lookups on this component (the serial
+		// lane is the head-of-line blocker when the store is shared by all
+		// conversations). They still never overlap a write — the Go SDK
+		// holds the exclusive side for serialized handlers.
+		ToolConcurrent("instance_list", instanceSchema(false), instanceListHandler(db.DB)).
 		Tool("instance_register", instanceSchema(true), instanceRegisterHandler(db.DB)).
 		Tool("put", putSchema(), putHandler(db.DB, db.owner)).
-		Tool("get", getSchema(), getHandler(db.DB, db.owner)).
-		Tool("list", listSchema(), listHandler(db.DB, db.owner)).
-		Tool("search", searchSchema(), searchHandler(db.DB, db.owner)).
+		ToolConcurrent("get", getSchema(), getHandler(db.DB, db.owner)).
+		ToolConcurrent("list", listSchema(), listHandler(db.DB, db.owner)).
+		ToolConcurrent("search", searchSchema(), searchHandler(db.DB, db.owner)).
 		Tool("del", delSchema(), delHandler(db.DB, db.owner)).
 		Tool("selftest", selfTestSchema(), selfTestHandler(db.DB, "sqlite", db.owner)).
 		OnDrain(func(c *sdk.Component) { _ = db.Close() })
@@ -260,10 +265,16 @@ func openStore() (*storeDB, error) {
 		_ = syscall.Close(fd)
 		return nil, fmt.Errorf("open %s: %w", dbPath, err)
 	}
-	// Serialized tool handlers make one connection plenty; one connection
-	// also means exactly one SQLite write lock and no SQLITE_BUSY in practice.
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
+	// Reads (`get`, `list`, `search`, `instance_list`) are ToolConcurrent and
+	// may overlap each other, so the pool needs real connections: with a
+	// single connection they would still queue behind one another. Writes
+	// (`put`, `del`, `store_claim`, `instance_register`, `selftest`) stay
+	// serialized by the SDK, so the connection pool never lets two write
+	// transactions race for the SQLite write lock — WAL lets concurrent readers
+	// proceed beside one writer, and busy_timeout covers another process
+	// (sqlite3 CLI, DuckDB attach) holding the lock.
+	db.SetMaxOpenConns(16)
+	db.SetMaxIdleConns(16)
 	// sqlite-vec must be reachable on the connection before any vector table
 	// is created or queried. Loaded via sqlite3_auto_extension, which applies
 	// to every connection this process opens (sqlite-vec compiles its C in

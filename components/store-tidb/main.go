@@ -92,12 +92,16 @@ func main() {
 	comp := sdk.New("store", "0.1.0").RequireAdmission()
 	comp.
 		Tool("store_claim", claimSchema(), claimHandler(db, boundOwner)).
-		Tool("instance_list", instanceSchema(false), instanceListHandler(db)).
+		// Reads are concurrent: a slow search or a large list must not block
+		// every other session's lookups on the shared store. They still never
+		// overlap a write — the Go SDK holds the exclusive side for
+		// serialized handlers.
+		ToolConcurrent("instance_list", instanceSchema(false), instanceListHandler(db)).
 		Tool("instance_register", instanceSchema(true), instanceRegisterHandler(db)).
 		Tool("put", putSchema(), putHandler(db, boundOwner)).
-		Tool("get", getSchema(), getHandler(db, boundOwner)).
-		Tool("list", listSchema(), listHandler(db, boundOwner)).
-		Tool("search", searchSchema(), searchHandler(db, boundOwner)).
+		ToolConcurrent("get", getSchema(), getHandler(db, boundOwner)).
+		ToolConcurrent("list", listSchema(), listHandler(db, boundOwner)).
+		ToolConcurrent("search", searchSchema(), searchHandler(db, boundOwner)).
 		Tool("del", delSchema(), delHandler(db, boundOwner)).
 		Tool("selftest", selfTestSchema(), selfTestHandler(db, "tidb", boundOwner)).
 		OnDrain(func(c *sdk.Component) { _ = db.Close() })
@@ -237,10 +241,13 @@ func openStore() (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open tidb: %w", err)
 	}
-	// Serialized tool handlers make one connection plenty; one connection
-	// also keeps the FOR UPDATE transaction's statements on one session.
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
+	// Reads (`get`, `list`, `search`, `instance_list`) are ToolConcurrent and
+	// may overlap each other, so the pool needs real connections. Writes stay
+	// serialized by the SDK; a write's FOR UPDATE transaction runs on one
+	// session through its own *sql.Tx, so it does not depend on the pool
+	// having a single connection.
+	db.SetMaxOpenConns(16)
+	db.SetMaxIdleConns(16)
 	db.SetConnMaxLifetime(10 * time.Minute)
 	if err := migrate(db); err != nil {
 		_ = db.Close()
