@@ -102,11 +102,23 @@ component. Measured before the fix: an `echo` sat 2.86 s behind a `sleep 3` in
   builder, agent, fabric), `expert` defers judgment while a knowledge refresh
   is on the stack, and `lsp` stashes replies addressed to a nested request
   instead of dropping them.
+- **`tick` serves subscription events too** (`comp.on`): `ev.workspace.opened`
+  (lsp warmup, memory birth recall, repomap auto-map) and memory's
+  post-compaction recall no longer wait out another conversation's handler.
+  `ev.sys.drain` stays on the main loop (shutdown barrier); a `withExclusive`
+  section defers events like calls; `handlerDepth` counts tap, event and call
+  frames alike so the depth cap is real. `sleepPumping(ms)` replaces a short
+  grace `sleep` inside a handler (processes kill grace, lsp dispose/hover
+  settle, von drain); lsp's workspace census and repomap's tag pass tick
+  between units of work.
 
-Open: the `fleet` serial lane (install/update are deliberately serialized; reads
-share the transport but are short), per-component replica counts other than
-`grep`'s, and whether a background `spawn`-installed component should announce
-`x-harness.parallel` where its handler is genuinely concurrent.
+Open: the `fleet` serial lane stays deliberate (install/update are serialized;
+reads share the transport but are short), per-component replica counts other
+than `grep`'s, and whether a background `spawn`-installed component should
+announce `x-harness.parallel` where its handler is genuinely concurrent. The
+pump rules are convention plus `tests/t_sdk_pump`/`t_bash`, not enforced by a
+build check: a new component that calls `sleep()` or `std/httpclient` directly
+reintroduces head-of-line blocking.
 
 ## Bus ownership hardening
 
