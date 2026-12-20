@@ -108,6 +108,22 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   written, where an offset would shift) and honest about a store page-cap
   truncation.
 
+- **`withExclusive` and `niffler/httpx` — the two remaining pump seams.** The
+  Nim SDK gained `withExclusive`, a critical-section wrapper for check-then-act
+  state over shared module state: while it runs, a wait still pumps taps but
+  serves no queued call re-entrantly. `locks` wraps `lock_acquire` and
+  `lock_release` in it — a nested acquire between the conflict check and the
+  lease-table update could otherwise grant the same path twice.
+  `sdk/niffler/httpx` is a small pumped HTTP client that runs one `curl`
+  request through `runArgv`'s pumped wait loop instead of `std/httpclient`;
+  `plugins`, `skills`, `observe`, `jev` and `von` now use it. Both store
+  engines' read tools (`get`, `list`, `search`, `instance_list`) and
+  `mcp_servers`/`mcp_search` are registered concurrent reads, and `repomap`
+  yields between files and directories so a large workspace pass does not hold
+  its component. `tests/t_sdk_pump` pins both seams (a `tick()`-waiting
+  handler serves a queued call; a `withExclusive` section does not) against a
+  real component, and `docs/MANUAL.md` and `AGENTS.md` document the rules.
+
 ### Changed
 
 - **The website now covers the whole 0.7.0 surface.** The release line links
@@ -128,6 +144,54 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `truncated: true` when the page cannot fit the bus payload. The tool's
   input schema maximum and `docs/MANUAL.md` are updated to match, and a unit
   test pins both the raised ceiling and a 650-row page.
+
+- **The stores serve reads concurrently.** `store-sqlite` and `store-tidb`
+  registered every tool on the serial lane and pinned their pools to a single
+  connection, so a slow search (FTS plus 1000-row pages) or a large list held
+  the lane and blocked every other session's `get`/`list`/`put`. Both engines
+  now mark `get`, `list`, `search` and `instance_list` as Go `ToolConcurrent`
+  and open a 16-connection pool; writes stay serialized by the SDK, so two
+  write transactions never contend for the SQLite write lock or a TiDB
+  transaction session. `docs/MANUAL.md` reflects the change.
+
+### Fixed
+
+- **Cross-session head-of-line blocking in Nim components.** One process
+  serves a component's `svc.<name>.call` queue group on a single thread, so a
+  handler waiting on its child shell, an HTTP call or a bus request held every
+  other session's call to that component (measured: an `echo` waited 2.86 s
+  behind a `sleep 3` in `bash`). The SDK now pumps while a handler waits:
+  `procutil.runCmd`'s wait loop calls an installed `onWait` hook (`pumpTaps` +
+  `pumpCallsReentrant`, bounded by `maxReentrantDepth` = 8), `tick(comp)`
+  exposes the same pass to hand-rolled wait loops, `request`/`requestEnvelope`
+  poll the reply inbox with a positive budget instead of calling blocking
+  `natsConnection_Request`, and the dispatcher saves and restores
+  `c.sessionContext` around every dispatch. Wait loops in `agent_wait`,
+  `processes`, `lsp`, `fabric`, `compaction` and `fetch` call `tick`, and
+  `pumpTaps` polls tap subscriptions at 1 ms instead of 25 ms per binding so
+  a tap-owning component no longer pays ~100 ms per `comp.request`.
+
+- **Re-entrancy safety for handler state.** Because re-entrant handlers stack
+  on one thread rather than running in parallel, module-level state is now
+  saved/restored or scoped: `grep`'s call gate and `edit`'s outline budget are
+  saved around each call, `bash`, `builder`, `agent` and `fabric` check the
+  cancel stash for the running session before draining the subscription,
+  `expert` publishes its frame before refreshing knowledge, merges the refresh
+  instead of clobbering nested events, and defers judgment until the refresh
+  lands, and `lsp` stashes replies addressed to a nested request in
+  `pendingReplies` instead of dropping them. `compaction`'s `auxiliaryChat`
+  and `fabric`'s guest wait loops also tick while waiting, so a long summary
+  or guest run no longer queues other sessions behind it.
+
+- **A settled agent job can no longer be observed without its completion
+  verdict.** The completion tap and `resolveStale` now write the adjudication
+  (`check`, `checkCounts`, `falseCompletions`) in the same terminal job-record
+  write instead of merging it in a later `emitNotice` write, which became
+  observable once handlers pump while waiting (`tests/t_evidence`);
+  `emitNotice`'s merge remains the fallback.
+
+- **`docs/MANUAL.zh.md` now lists `embed` among `models_list`'s arguments**,
+  matching the English manual and the tool schema.
 
 ## [0.7.0] — 2026-12-11
 
