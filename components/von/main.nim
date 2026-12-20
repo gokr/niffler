@@ -151,6 +151,9 @@ discard comp.onDrain do (c: Component):
         child.terminate()
         var waited = 0.0
         while child.running() and waited < 3.0:
+          # The drain runs on the pump thread; keep serving (taps/calls) while
+          # the child takes its SIGTERM grace.
+          tick()
           sleep(50)
           waited += 0.05
         if child.running(): child.kill()

@@ -40,4 +40,15 @@ comp.tool:
     ## Answer immediately.
     %*{"ok": true, "tag": tag}
 
+# An event handler (comp.on, skEvent) that re-announces what it saw. Used to
+# be main-loop only, so a subscription event waited out any long handler;
+# tick() must serve it while a handler blocks, but NOT inside a withExclusive
+# section. The acknowledgement rides another event, so the test needs no
+# store component to observe it.
+proc onPing(c: Component, subject: string, payload: JsonNode) =
+  let tag = if payload != nil: payload{"tag"}.getStr("") else: ""
+  c.emit("ev.sdkpump.seen", %*{"tag": tag})
+
+discard comp.on("ev.sdkpump.ping", onPing)
+
 comp.run()

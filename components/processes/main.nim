@@ -215,15 +215,19 @@ proc markTerminal(e: Entry) =
     e.swept = true
     saveRegistry()                 # terminal entries leave the sweep file
 
-proc killEntry(e: Entry) =
+proc killEntry(e: Entry; c: Component = nil) =
   ## Graceful group terminate, then escalate. refreshStatus reaps.
+  ## The grace pauses PUMP when a component is handed in: forever they were
+  ## plain sleeps, so killing one background process held this component's
+  ## single pump for 400ms — every other session's process_poll waited it out.
+  ## The drain path passes nil (the component is going away; nothing to serve).
   if e.status == stRunning:
     killGroup(e.pid, SIGTERM)
-    sleep(300)
+    if c != nil: c.sleepPumping(300) else: sleep(300)
     refreshStatus(e)
     if e.status == stRunning:
       killGroup(e.pid, SIGKILL)
-      sleep(100)
+      if c != nil: c.sleepPumping(100) else: sleep(100)
       refreshStatus(e)
   markTerminal(e)
 
@@ -484,7 +488,7 @@ proc hKill(c: Component, args: JsonNode): JsonNode =
   if id.len == 0:
     fail("E_BAD_SHAPE", "process_kill requires \"id\"")
   let e = entryOr404(id)
-  killEntry(e)
+  killEntry(e, c)
   okResult(%*{"id": id, "label": e.label, "status": statusText(e),
               "text": e.id & " (" & e.label & "): " & statusText(e)})
 

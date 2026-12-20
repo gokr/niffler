@@ -2028,7 +2028,13 @@ its table update would grant the same path twice. HTTP handlers use
 `sdk/niffler/httpx` (one request through `curl`, which `runArgv`'s wait loop
 pumps) instead of `std/httpclient`, which blocks the thread and holds the
 pump; `plugins`, `skills`, `observe`, `jev` and `von` do. `tests/t_sdk_pump`
-pins both seams against a real component. Its initial NATS connection retries
+pins both seams against a real component. `tick` (and `runCmd`'s `onWait`)
+serves the observation surfaces too: raw taps always, subscription event
+handlers (`comp.on`) unless a `withExclusive` section is on the stack, and
+never `ev.sys.drain` (the shutdown barrier stays on the main loop). For a
+short bounded pause inside a handler, `c.sleepPumping(ms)` ticks in ~25 ms
+slices instead of holding the pump for a plain `sleep`. Its initial NATS
+connection retries
 for up to 60 seconds while the bus is binding, then fails into the supervisor's
 normal backoff; shutdown interrupts that wait. A component may explicitly own native concurrency when replicas do not
 fit: prefer `std/threads` + `std/locks` for long-lived/shared-state Nim workers,

@@ -89,7 +89,78 @@ proc main() =
     if st == NATS_OK: natsMsg_Destroy(msg)
     natsSubscription_Destroy(sub)
 
-  # --- 3. the queue drains normally after an exclusive section -------------
+  # --- 3. a subscription EVENT is served while a handler pumps --------------
+  # comp.on handlers (skEvent) used to be main-loop only, so ev.workspace.opened
+  # (lsp warmup, memory birth recall, repomap auto-map) waited out any long
+  # handler in another conversation. tick() now serves them, like taps.
+  var seenSub: ptr natsSubscription
+  doAssert checkStatus(natsConnection_SubscribeSync(addr seenSub, nc.conn,
+                                                    "ev.sdkpump.seen".cstring))
+  defer: natsSubscription_Destroy(seenSub)
+  proc seenTag(tag: string; waitMs: int): bool =
+    ## Wait for ev.sdkpump.seen carrying `tag` (the event handler's echo).
+    let deadline = epochTime() + waitMs.float / 1000.0
+    while epochTime() < deadline:
+      var m: ptr natsMsg
+      let st = natsSubscription_NextMsg(addr m, seenSub, 50)
+      if st == NATS_OK:
+        let d = $natsMsg_GetData(m)
+        natsMsg_Destroy(m)
+        if d.contains("\"" & tag & "\""): return true
+      elif st != NATS_TIMEOUT:
+        return false
+    false
+  block:
+    let data = callEnvelope("slowpump", %*{"ms": 2500}).encode()
+    let inbox = "_INBOX.test.sdkpump.ev"
+    var sub: ptr natsSubscription
+    doAssert checkStatus(natsConnection_SubscribeSync(addr sub, nc.conn,
+                                                      inbox.cstring))
+    doAssert checkStatus(natsConnection_PublishRequest(nc.conn,
+      "svc.sdkpump.call".cstring, inbox.cstring, data.cstring, data.len.cint))
+    sleep(300)  # let the slow handler enter its wait loop
+    let env = Envelope(v: 1, id: newId(), kind: ekEvent,
+                       payload: %*{"tag": "ev-1"})
+    nc.publish("ev.sdkpump.ping", env.encode())
+    check("a subscription event is served while a handler pumps",
+          seenTag("ev-1", 2000),
+          "ev.sdkpump.ping was not handled during a 2.5s handler")
+    var msg: ptr natsMsg
+    let st = natsSubscription_NextMsg(addr msg, sub, 15000)
+    check("the pumping handler still replies after the event",
+          st == NATS_OK and ($natsMsg_GetData(msg)).contains("\"pump\""),
+          $st)
+    if st == NATS_OK: natsMsg_Destroy(msg)
+    natsSubscription_Destroy(sub)
+
+  # --- 3b. ...but NOT inside a withExclusive section ------------------------
+  block:
+    let data = callEnvelope("slowexclusive", %*{"ms": 2000}).encode()
+    let inbox = "_INBOX.test.sdkpump.ex"
+    var sub: ptr natsSubscription
+    doAssert checkStatus(natsConnection_SubscribeSync(addr sub, nc.conn,
+                                                      inbox.cstring))
+    doAssert checkStatus(natsConnection_PublishRequest(nc.conn,
+      "svc.sdkpump.call".cstring, inbox.cstring, data.cstring, data.len.cint))
+    sleep(300)  # inside the exclusive section now
+    let env = Envelope(v: 1, id: newId(), kind: ekEvent,
+                       payload: %*{"tag": "ev-2"})
+    nc.publish("ev.sdkpump.ping", env.encode())
+    check("an exclusive section defers a subscription event too",
+          not seenTag("ev-2", 700),
+          "ev.sdkpump.ping was handled inside withExclusive")
+    var msg: ptr natsMsg
+    let st = natsSubscription_NextMsg(addr msg, sub, 15000)
+    check("the exclusive handler answers, then the event is served",
+          st == NATS_OK and
+          ($natsMsg_GetData(msg)).contains("\"exclusive\""), $st)
+    if st == NATS_OK: natsMsg_Destroy(msg)
+    natsSubscription_Destroy(sub)
+    check("the deferred event is served once the section ends",
+          seenTag("ev-2", 6000),
+          "ev.sdkpump.ping never handled after the section")
+
+  # --- 4. the queue drains normally after an exclusive section -------------
   let after = call(nc, "sdkpump", "echo_marker", %*{"tag": "d"})
   check("the component answers normally after an exclusive section",
         after{"tag"}.getStr("") == "d", $after)

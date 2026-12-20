@@ -291,11 +291,14 @@ proc diagKey(session, path: string): string = session & "\x1f" & path
 
 proc dispose(h: Instance) =
   ## Terminate and reap the owned server before releasing its handle.
+  ## The 50ms grace pumps: dispose runs inside tool handlers (LRU eviction,
+  ## a failed initialize) and from the idle seam, and a plain sleep held the
+  ## component's single pump for the whole grace.
   if h.p == nil: return
   try:
     if h.p.running():
       h.p.terminate()
-      sleep(50)
+      if comp != nil: comp.sleepPumping(50) else: sleep(50)
       if h.p.running(): h.p.kill()
     # close() only releases pipes on POSIX. Reap after SIGKILL as well:
     # a zombie's reserved PID keeps client-PID watchdogs in grandchildren
@@ -910,16 +913,20 @@ proc intEnv(name: string, dflt: int): int =
   except CatchableError: result = dflt
 
 
-proc census(root: string): seq[tuple[ext: string, count: int]] =
+proc census(root: string; pump: proc() = nil): seq[tuple[ext: string, count: int]] =
   ## Bounded extension census of a workspace (any directory — a conversation
   ## workspace need not be a git repo). Hidden and known-junk dirs are
   ## skipped; a file cap and wall-clock budget keep huge trees O(budget).
+  ## `pump` (tick) runs between directories: the walk can take up to
+  ## WARM_BUDGET_SECS and runs inside the warmup tool AND the
+  ## ev.workspace.opened event, holding the single pump the whole time.
   var counts = initCountTable[string]()
   var seen = 0
   let deadline = epochTime() + WARM_BUDGET_SECS
   var stack = @[root]
   while stack.len > 0 and seen < WARM_MAX_FILES and epochTime() < deadline:
     let dir = stack.pop()
+    if pump != nil: pump()
     for kind, path in walkDir(dir, checkDir = true):
       let name = splitFile(path).name
       if name.len > 0 and name[0] == '.':
@@ -954,7 +961,7 @@ proc warmWorkspace(wsRoot: string): JsonNode =
   ## process afterwards — by the time the model's first edit lands, a server
   ## warmed at session start has had the whole conversation since.
   let reg = loadRegistry()
-  let langs = census(wsRoot)
+  let langs = census(wsRoot, proc() = tick(comp))
   # Two cost classes. A *heavy* server indexes the whole workspace (gopls,
   # rust-analyzer, jdtls, clangd, pyright), so they stay capped at a couple
   # per workspace. A *cheap* one costs nothing to have running
@@ -1688,7 +1695,9 @@ proc hLspSelfTest(c: Component, args: JsonNode): JsonNode =
           h.notify("textDocument/didOpen", %*{"textDocument": {
             "uri": hoverUri, "languageId": conf.extensions[fixtureExt],
             "version": 1, "text": stFile(fixtureExt, "hover")}})
-          sleep(2500)
+          # The settle pause pumps: this is a tool handler, and a plain
+          # 2.5s sleep held the component for every other session's lsp call.
+          comp.sleepPumping(2500)
           hover = normalizeHover(h.request("textDocument/hover",
             %*{"textDocument": {"uri": hoverUri},
                "position": {"line": fx.hoverLine - 1,

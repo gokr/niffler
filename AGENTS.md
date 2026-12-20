@@ -81,9 +81,18 @@ working in every language.
     hand-roll a `sleep`/`poll` wait loop instead. If you must write one, call
     `tick(comp)` in every slice (`components/processes` does).
   - **`comp.request` / `requestEnvelope` already pump** (they poll the reply
-    inbox and run `pumpTaps` + `pumpCallsReentrant`). Never call
-    `natsConnection_Request` directly from a handler — that is the blocking
-    form and it holds the pump (SDK clients like `cli`/`console` may).
+    inbox through `tick`). Never call `natsConnection_Request` directly from a
+    handler — that is the blocking form and it holds the pump (SDK clients
+    like `cli`/`console` may).
+  - **`tick` serves events too, not just calls and taps**: a `comp.on`
+    subscription handler (e.g. `ev.workspace.opened`, memory's
+    `ev.session.>`) is served while a handler blocks, so an event no longer
+    waits out another conversation's long handler. Only `ev.sys.drain` stays
+    main-loop only (it is the shutdown barrier), and a `withExclusive`
+    section defers events like calls (taps stay live — cancellation rides
+    them). For a short bounded pause INSIDE a handler use
+    `c.sleepPumping(ms)` instead of `sleep(ms)` — it ticks in ~25 ms slices
+    (`processes.killEntry`, `lsp.dispose`, the lsp hover settle do).
   - **Re-entrancy is stacking, not parallelism.** A nested handler is another
     frame on the same thread, bounded by `maxReentrantDepth` (8); past it the
     call waits in the queue. That means **module-level mutable state is shared

@@ -317,6 +317,8 @@ proc completeShadow() =
       let timedOut = running
       running = ShadowJob()
       timedOut.process.terminate()
+      # The idle seam runs with no handler on the stack (the pump is idle
+      # between passes), so a plain grace sleep blocks nothing queued.
       sleep(10)
       if timedOut.process.running(): timedOut.process.kill()
       timedOut.process.close()

@@ -351,6 +351,9 @@ proc requestEnvelope*(c: Component, subject: string, env: Envelope,
 
 proc pumpCallsReentrant*(c: Component, maxMessages: int): int
 proc pumpTaps*(c: Component, maxMessages: int): int
+proc pumpEvents*(c: Component, maxMessages: int): int
+proc pumpObservers(c: Component, maxMessages: int): int
+proc tick*(c: Component)
 const maxReentrantDepth* = 8
 
 proc request*(c: Component, componentName, toolName: string, args: JsonNode,
@@ -550,10 +553,10 @@ proc requestEnvelope*(c: Component, subject: string, env: Envelope,
   var msg: ptr natsMsg
   while true:
     # A handler may issue this request while the component's normal pump is
-    # paused: keep raw observation taps current AND serve queued calls, or
-    # another session's call waits out this request's whole timeout.
-    discard c.pumpTaps(100)
-    discard c.pumpCallsReentrant(4)
+    # paused: keep the observation surfaces (taps AND events) current AND
+    # serve queued calls, or another session's call waits out this request's
+    # whole timeout (tick is exactly that pass).
+    tick(c)
     # A POSITIVE poll budget, not 0: natsnim's nextMsg(0) "never waits" and
     # does not read the socket, so the reply only landed when some other
     # subscription's poll happened to drive the read — which is why this
@@ -569,7 +572,7 @@ proc requestEnvelope*(c: Component, subject: string, env: Envelope,
     if getMonoTime() >= deadline:
       raise newException(IOError,
         "request " & subject & " timed out after " & $timeoutMs & "ms")
-  discard c.pumpTaps(100)
+  discard c.pumpObservers(100)
   defer: natsMsg_Destroy(msg)
   result = decode(messageData(msg))
   if result.id != env.id:
@@ -773,16 +776,28 @@ proc handleMsg(c: Component, binding: SubscriptionBinding,
 
   case binding.kind
   of skTap:
+    # Count toward handlerDepth like a tool call: a tap handler can block too
+    # (hooks runs its command with runCmd, whose wait loop pumps), and an
+    # uncounted frame would nest past maxReentrantDepth.
+    inc c.handlerDepth
     try:
       binding.tapHandler(c, subject, data)
     except CatchableError as e:
       stderr.writeLine(c.name & ": tap handler failed: " & e.msg)
+    finally:
+      dec c.handlerDepth
   of skEvent:
+    # Same accounting for a subscription event handler: it is code that may
+    # block (lsp warmup starts servers and issues requests), and nesting it
+    # uncounted would blow past the one stack bound there is.
+    inc c.handlerDepth
     try:
       let env = decode(data)
       binding.eventHandler(c, subject, env.payload)
     except CatchableError as e:
       stderr.writeLine(c.name & ": event handler failed: " & e.msg)
+    finally:
+      dec c.handlerDepth
   of skCall:
     var env: Envelope
     try:
@@ -863,16 +878,43 @@ proc pumpCallsReentrant*(c: Component, maxMessages: int): int =
       inc result
       c.handleMsg(binding, msg)
 
+proc pumpObservers(c: Component, maxMessages: int): int =
+  ## The observation surfaces only: raw taps always, and subscription event
+  ## handlers unless a withExclusive section is on the stack (an event handler
+  ## is code with the same right to shared state as a queued call, so a
+  ## critical section keeps it out too — taps are exempt because cancellation
+  ## and turn bookkeeping ride them and they are observation-only by contract).
+  if c.handlerDepth >= maxReentrantDepth:
+    return 0
+  result = c.pumpTaps(maxMessages)
+  if c.exclusiveDepth == 0:
+    result += c.pumpEvents(maxMessages)
+
 proc tick*(c: Component) =
   ## One bounded pass of "keep this component alive while a handler blocks".
   ## A blocking handler (a subprocess, an HTTP call, a cross-component
   ## request) must call this from its wait loop: the pump is single-threaded,
   ## so the only way another session's call gets an answer is for the blocked
-  ## handler to serve it. Keeps raw taps current and serves queued calls
-  ## re-entrantly (bounded by maxReentrantDepth, and by pumpCallsReentrant's
-  ## own per-pass cap). Inside withExclusive only the taps are pumped.
-  discard c.pumpTaps(100)
+  ## handler to serve it. Keeps raw taps and event handlers current and serves
+  ## queued calls re-entrantly (bounded by maxReentrantDepth, and by
+  ## pumpCallsReentrant's own per-pass cap). Inside withExclusive only the
+  ## taps are pumped.
+  discard c.pumpObservers(100)
   discard c.pumpCallsReentrant(4)
+
+proc sleepPumping*(c: Component, ms: int) =
+  ## Sleep for `ms` while keeping the component answerable: tick() every
+  ## ~25ms slice, so a queued call, a tap or an event is served during the
+  ## wait instead of after it. Use this in a HANDLER for a short bounded wait
+  ## where `sleep` used to be (a grace period after a kill, a server settle
+  ## pause); a long wait belongs in a real poll loop with its own deadline so
+  ## the caller can see progress and cancellation.
+  let deadline = getMonoTime() + initDuration(milliseconds = ms.int64)
+  while true:
+    tick(c)
+    let left = (deadline - getMonoTime()).inMilliseconds.int
+    if left <= 0: break
+    sleep(min(left, 25))
 
 template withExclusive*(c: Component, body: untyped) =
   ## Run `body` as a critical section: while it executes, a wait inside it
@@ -898,7 +940,7 @@ proc pumpTaps*(c: Component, maxMessages: int): int =
   for binding in c.bindings:
     if binding.kind != skTap:
       continue
-    while result < maxMessages:
+    while result < maxMessages and c.handlerDepth < maxReentrantDepth:
       var msg: ptr natsMsg
       # A NON-BLOCKING poll (1ms, the same bound the main loop uses), not a
       # comfortable 25ms wait. pumpTaps runs at the top of every pumped wait
@@ -910,6 +952,33 @@ proc pumpTaps*(c: Component, maxMessages: int): int =
       # retirement and lost the queued continuation of a settled job
       # (t_agentcont, t_agentwake). Nothing is lost by polling briefly: a tap
       # is a queue, and the next iteration reads whatever arrived meanwhile.
+      let st = natsSubscription_NextMsg(addr msg, binding.sub, 1)
+      if st != NATS_OK:
+        break
+      inc result
+      c.handleMsg(binding, msg)
+    if result >= maxMessages:
+      break
+
+proc pumpEvents*(c: Component, maxMessages: int): int =
+  ## (bounded like pumpTaps: a handler entered from here counts toward
+  ## handlerDepth, so the loop stops at maxReentrantDepth.)
+  ## Serve queued SUBSCRIPTION event handlers (comp.on) from inside a
+  ## blocking handler — the event sibling of pumpTaps. They used to be
+  ## main-loop only, so an event like ev.workspace.opened (lsp warmup, memory
+  ## birth recall, repomap auto-map) or memory's post-compaction recall
+  ## waited out every other conversation's long handler. Same bounded 1ms
+  ## poll as pumpTaps, for the same reason.
+  ##
+  ## ev.sys.drain is DELIBERATELY left to the main loop: it is the shutdown
+  ## barrier, and running onDrain handlers (closing a database, killing
+  ## children) in the middle of a re-entered handler on the stack is a
+  ## different thing from serving an event.
+  for binding in c.bindings:
+    if binding.kind != skEvent or binding.pattern == "ev.sys.drain":
+      continue
+    while result < maxMessages and c.handlerDepth < maxReentrantDepth:
+      var msg: ptr natsMsg
       let st = natsSubscription_NextMsg(addr msg, binding.sub, 1)
       if st != NATS_OK:
         break
@@ -1061,8 +1130,7 @@ proc run*(c: Component) =
   # serves one component, so a process-global hook is exact.
   procutil.onWait = proc() =
     if c.handlerDepth < maxReentrantDepth:
-      discard c.pumpTaps(100)
-      discard c.pumpCallsReentrant(4)
+      tick(c)
   # .env from the harness root only — never the cwd (existing env always wins)
   loadDotEnv(harnessRoot() / ".env")
   # Refuse to GUESS the bus. Resolving NIF_NATS_URL → this root's
