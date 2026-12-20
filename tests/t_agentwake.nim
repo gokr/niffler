@@ -197,7 +197,16 @@ proc main() =
   check("the wake message is structurally marked",
         wakeMsgs.len == 1 and
         wakeMsgs[0]{"notice"}{"kind"}.getStr("") == "wake", $wakeMsgs)
-  let wokeNotice = notices(wakeParent)
+  # The ack is written AFTER the transcript append commits (that is the
+  # delivery truth), so waiting for the folded message above can observe the
+  # record a hair before `ackedAt` lands: poll for the ack rather than
+  # sampling once.
+  var wokeNotice = notices(wakeParent)
+  block waitAck:
+    for _ in 0 ..< 40:
+      if wokeNotice.len == 1 and wokeNotice[0]{"ackedAt"} != nil: break
+      sleep(150)
+      wokeNotice = notices(wakeParent)
   check("the settled notice was delivered", wokeNotice.len == 1 and
         wokeNotice[0]{"deliveredAt"} != nil and
         wokeNotice[0]{"ackedAt"} != nil, $wokeNotice)
