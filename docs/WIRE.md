@@ -1206,9 +1206,12 @@ rendered `corroborated` / `contradicted` / `unverified` verdict and any
 downgrade), `checkCounts` (`contradicted` and `checked`), and — only when a
 receipt refuted a claim — `falseCompletions`. The verdict precedes the prose:
 a parent that reads only the summary already knows what did not check out.
-`agent_status` re-derives the same fields, so a drained or never-seen notice
-still yields the verdict; a prose-only or advisory child carries none of
-them.
+The same adjudication is written onto the terminal `agentjob` record in the
+same write as the status (and stale-job resolution does the same), so a job
+record is never observable as settled without its check; `emitNotice`'s later
+merge remains the fallback, and `agent_status` re-derives the same fields when
+absent, so a drained or never-seen notice still yields the verdict. A
+prose-only or advisory child carries none of them.
 
 Delivery is two-lane by **parent state**, and the durable record is written
 before either is attempted:
