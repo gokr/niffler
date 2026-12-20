@@ -68,6 +68,13 @@ proc callPing(nc: NatsConnection, timeoutMs: int): JsonNode =
   if r.kind != ekResult: return nil
   return r.args
 
+proc describe(j: JsonNode): string =
+  ## A failure detail that tolerates an absent reply: `$nil` raises on a nil
+  ## JsonNode, which turned a slow ping (the fixture re-announced but had not
+  ## answered within the timeout under a loaded CI pool) into a SIGSEGV in the
+  ## test's own failure message instead of a readable check failure.
+  if j == nil: "no reply (timeout)" else: $j
+
 proc waitRegPublish(sub: ptr natsSubscription, secs: float): bool =
   ## Wait for one reg.publish envelope within the budget.
   let deadline = epochTime() + secs
@@ -93,10 +100,10 @@ block sanity:
   var regs = openSub(p.nc, "reg.publish")
   # First announcement + a working call before the outage.
   let first = waitRegPublish(regs, 15)
-  let pong = callPing(p.nc, 5_000)
+  let pong = callPing(p.nc, 15_000)
   check("pre-outage: fixture announced and answers ping",
         first and pong != nil and pong{"pong"}.getBool(false),
-        $pong)
+        describe(pong))
   natsSubscription_Destroy(regs)
 
 block outage:
@@ -142,10 +149,14 @@ block outage:
   let reannounced = waitRegPublish(regs, 40)
 
   # 4. Calls work again on the new connection.
-  let pong = callPing(p.nc, 5_000)
+  # The suite runs 7 tests at a time; the fixture re-announcing and then
+  # answering are two separate races, so the ping gets a budget that survives
+  # a loaded runner (it was 5s, and a slow pool turned the miss into a crash
+  # in the failure message below).
+  let pong = callPing(p.nc, 15_000)
   check("post-outage: fixture re-announced (reg.publish #2)", reannounced)
   check("post-outage: fixture answers ping again",
-        pong != nil and pong{"pong"}.getBool(false), $pong)
+        pong != nil and pong{"pong"}.getBool(false), describe(pong))
 
   natsSubscription_Destroy(regs)
 
