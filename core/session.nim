@@ -238,33 +238,38 @@ proc main() =
   let idleLimitSecs = block:
     try: parseFloat(getEnv("NIF_RUNNER_IDLE_S", "600"))
     except CatchableError: 600.0
-  while not gStop:
-    var msg: ptr natsMsg
-    let ms = natsSubscription_NextMsg(addr msg, sub, 200)
-    if ms == NATS_TIMEOUT:
-      # Keep the advisory + repo-map surfaces responsive while idle: a late
-      # advise must get its rejection reply now, and an early map must not
-      # wait for a turn that may never come.
-      pumpAdvise(ct)
-      pumpMap(ct)
-      pumpDiag(ct)
-      pumpMemory(ct)
-      drainIdleCleanDiagnostics(ct, sessionId)
-      if epochTime() - lastActivity > idleLimitSecs:
-        echo "session: retiring after " & $idleLimitSecs.int & "s idle"
-        break
-      continue
-    if not checkStatus(ms): break
-    lastActivity = epochTime()
+  # Idle retirement DRAINS before it departs. `natsSubscription_Unsubscribe`
+  # discards messages still queued on the subscription (natsnim detach(true)
+  # clears the queue), so a call published in the instant the poll below timed
+  # out — routed against our still-registered catalog entry — was dropped and
+  # the caller was told "session runner exited before replying; turn outcome
+  # unknown" (tests/t_agentfork, CI 2026-12-20). The runner now keeps serving
+  # for a short grace window once the idle limit has passed, and only then
+  # unsubscribes and announces reg.depart; a call that lands during the grace
+  # is served normally and resets the idle clock (the runner is alive and a
+  # client is talking to it). Departure stays LAST, so core never sees the
+  # registration gone while this process still answers — one runner per
+  # conversation, always.
+  proc serveOne(msg: ptr natsMsg) =
+    ## Handle one delivered session call: decode, run the handler, reply on
+    ## the envelope's reply subject. Shared by the main loop and the
+    ## retirement drain below.
     let data = $natsMsg_GetData(msg)
     let reply = $natsMsg_GetReply(msg)
     natsMsg_Destroy(msg)
-    let env = decode(data)
-    if reply.len == 0: continue
+    var env: Envelope
+    try:
+      env = decode(data)
+    except CatchableError as e:
+      if reply.len > 0:
+        nc.publish(reply, errorEnvelope("?", "bad-envelope",
+          "invalid call envelope: " & e.msg).encode())
+      return
+    if reply.len == 0: return
     if env.kind != ekCall:
       nc.publish(reply, errorEnvelope(env.id, "bad-envelope",
         "expected a call envelope").encode())
-      continue
+      return
     var resp: Envelope
     try:
       case env.tool
@@ -295,12 +300,60 @@ proc main() =
     # retires right after finishing one surprises the next call.
     lastActivity = epochTime()
 
-  # Depart like any component: deregister, close.
+  let retireGraceSecs = min(idleLimitSecs, 0.5)
+  var retiring = false
+  var retireUntil = 0.0
+  while not gStop:
+    var msg: ptr natsMsg
+    let ms = natsSubscription_NextMsg(addr msg, sub,
+                                      (if retiring: 50 else: 200))
+    if ms == NATS_TIMEOUT:
+      # Keep the advisory + repo-map surfaces responsive while idle: a late
+      # advise must get its rejection reply now, and an early map must not
+      # wait for a turn that may never come.
+      pumpAdvise(ct)
+      pumpMap(ct)
+      pumpDiag(ct)
+      pumpMemory(ct)
+      drainIdleCleanDiagnostics(ct, sessionId)
+      if retiring and epochTime() >= retireUntil:
+        # Grace over. Flush first so everything the server had sent for this
+        # subscription is in our local queue, then serve it: anything found
+        # means a client is talking to us, so stay for a full idle period
+        # instead of departing. Only an empty drain goes on to unsub + depart
+        # (natsnim's unsubscribe DISCARDS queued messages — that is what lost
+        # a just-routed call and reported "session runner exited before
+        # replying; turn outcome unknown", tests/t_agentfork, CI 2026-12-20).
+        discard natsConnection_FlushTimeout(nc.conn, 1000)
+        var served = 0
+        while true:
+          var m2: ptr natsMsg
+          if natsSubscription_NextMsg(addr m2, sub, 1) != NATS_OK: break
+          serveOne(m2)
+          inc served
+        if served > 0:
+          retiring = false
+          continue
+        break
+      if not retiring and epochTime() - lastActivity > idleLimitSecs:
+        echo "session: retiring after " & $idleLimitSecs.int & "s idle"
+        retiring = true
+        retireUntil = epochTime() + retireGraceSecs
+      continue
+    if not checkStatus(ms): break
+    lastActivity = epochTime()
+    retiring = false            # a real call: stay for a full idle period
+    serveOne(msg)
+
+  # Depart in the order that keeps a caller from losing a turn: unsubscribe
+  # (so the server stops routing to us) and flush that UNSUB through before
+  # the departure is visible — a caller that still had the subject gets
+  # NATS_NO_RESPONDERS and re-ensures, rather than a dead runner's error.
   echo "session: shutting down (" & sessionId & ")"
   discard natsSubscription_Unsubscribe(sub)
-  let dep = %*{"name": name, "pid": getCurrentProcessId()}
-  nc.publish("reg.depart", $dep)
-  sleep(100)
+  discard natsConnection_FlushTimeout(nc.conn, 1000)
+  nc.publish("reg.depart", $ %*{"name": name, "pid": getCurrentProcessId()})
+  discard natsConnection_FlushTimeout(nc.conn, 1000)
   nc.close()
 
 when isMainModule:
