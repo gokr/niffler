@@ -261,8 +261,18 @@ proc main() =
     try:
       env = decode(data)
     except CatchableError as e:
+      # A malformed envelope still gets an answer: the caller is waiting on
+      # this reply subject and a silent drop would leave it to time out (the
+      # old code let the decode raise and killed the runner outright). The
+      # id is salvaged leniently so the reply correlates, and is "" only when
+      # the payload was not JSON at all.
+      var salvageId = ""
+      try:
+        let raw = parseJson(data)
+        if raw != nil and raw.kind == JObject: salvageId = raw{"id"}.getStr("")
+      except CatchableError: discard
       if reply.len > 0:
-        nc.publish(reply, errorEnvelope("?", "bad-envelope",
+        nc.publish(reply, errorEnvelope(salvageId, "bad-envelope",
           "invalid call envelope: " & e.msg).encode())
       return
     if reply.len == 0: return
