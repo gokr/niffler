@@ -702,12 +702,18 @@ proc main() =
   # real problem.
   let snapshotTools = if providerSnapshot == nil: newJArray()
                       else: providerSnapshot{"tools"}
+  # `$nil` raises on a nil JsonNode: providerSnapshot is nil when the
+  # snapshot carried no provider entry (a catalog call that timed out under
+  # the loaded pool), and the failure message itself crashed the test with a
+  # SIGSEGV instead of naming the failed check.
+  let snapshotText = if providerSnapshot == nil: "(provider absent from snapshot)"
+                     else: $providerSnapshot
   check("full catalog keeps all provider tools and hides credential access",
         snapshotTools != nil and snapshotTools.kind == JArray and
         snapshotTools.len == 15 and
-        ($providerSnapshot).contains("provider_active") and
-        ($providerSnapshot).contains("provider_update") and
-        ($providerSnapshot).contains("\"hidden\":true"), $providerSnapshot)
+        snapshotText.contains("provider_active") and
+        snapshotText.contains("provider_update") and
+        snapshotText.contains("\"hidden\":true"), snapshotText)
 
   report("PROVIDER TEST")
 

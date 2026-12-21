@@ -7995,8 +7995,20 @@ proc routeSessionCall*(ct: CoreTools, env: Envelope, reply: string) =
   try:
     if ct.pending == nil:
       raise newException(IOError, "session forwarding state is unavailable")
-    let subject = ensureRunner(ct, sessionId)
-    let runnerPid = ct.cat.components[runnerName(sessionId)].pid
+    var subject = ensureRunner(ct, sessionId)
+    var runnerPid = ct.cat.components[runnerName(sessionId)].pid
+    # A runner retiring right now may have unsubscribed and published its
+    # reg.depart while our catalog still lists it (the departure is a bus
+    # message we have not pumped yet). ensureRunner saw a live pid and
+    # returned the subject; a publish to that subject now would fail with
+    # NATS_NO_RESPONDERS and the caller would read it as a dead runner.
+    # Close the gap by draining the catalog and asking again: a departure
+    # that arrived in this instant drops the registration, and the retry
+    # spawns the replacement the caller should have been talking to.
+    ct.cat.pump()
+    if not ct.runnerLive(runnerName(sessionId)):
+      subject = ensureRunner(ct, sessionId)
+      runnerPid = ct.cat.components[runnerName(sessionId)].pid
     let inbox = "_INBOX." & newId()
     var sub: ptr natsSubscription
     var st = natsConnection_SubscribeSync(addr sub, ct.nc.conn, inbox.cstring)
