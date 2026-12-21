@@ -430,7 +430,12 @@ session is visible before its first message, and emits the same
 in the store, so a fresh runner resumes the conversation on the next call. A
 runner with no session call for `NIF_RUNNER_IDLE_S` (default 600 s) retires
 gracefully and is re-created on the next call; the idle clock is stamped when
-a turn finishes, so a long turn counts as activity, not idleness.
+a turn finishes, so a long turn counts as activity, not idleness. Retirement
+drains before it departs: once the idle limit passes, the runner keeps serving
+for a short grace window (capped at 0.5 s), then flushes and drains its
+subscription — a call found there is served and resets the idle clock — and
+only an empty drain unsubscribes, flushes the departure through, and
+announces `reg.depart`.
 Killing a runner kills only that conversation — the process is the unit of
 isolation. Turns never nest either way. Beyond `.call` a runner serves five
 per-conversation subjects, each carrying the same session id: `.steer`
