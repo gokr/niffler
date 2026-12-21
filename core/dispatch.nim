@@ -321,6 +321,8 @@ type
 
   PendingCalls* = ref object
     forwards*: seq[SessionForward]
+    rerouted*: HashSet[string]     ## env ids already re-routed once after a
+                                   ## 503 (bounds the stale-runner retry)
 
 proc dispatchToolCall*(ct: CoreTools, tool: string, args: JsonNode,
                        defaultTimeoutMs: int = 120000,
@@ -2190,6 +2192,7 @@ proc pumpSessionForwards*(ct: CoreTools) =
   ## serialization boundary for one conversation; this loop only lets
   ## different runner processes make progress at the same time.
   if ct.pending == nil: return
+  var reroutes: seq[tuple[env: Envelope, reply: string]]
   var i = 0
   while i < ct.pending.forwards.len:
     let forward = ct.pending.forwards[i]
@@ -2209,6 +2212,38 @@ proc pumpSessionForwards*(ct: CoreTools) =
       except CatchableError as e:
         responseError = "invalid session runner reply: " & e.msg
       remove = true
+    elif st == NATS_NO_RESPONDERS:
+      # 503: NO subscriber on the runner's call subject. The registration is
+      # stale — the runner unsubscribed as it retired, but its reg.depart is
+      # not in this catalog yet (or was lost). The request had no subscriber,
+      # so nothing ran it and it is safe to re-route: drop the stale entry and
+      # let ensureRunner spawn a replacement (tests/t_agentfork, CI run
+      # 50695823978: "session runner inbox: no responders available for
+      # request" 300ms after a runner had been idle-retired). Retry ONCE per
+      # envelope id; a second 503 is reported normally.
+      let sid = if forward.env.args != nil:
+                  forward.env.args{"sessionId"}.getStr("")
+                else: ""
+      if sid.len > 0 and forward.env.id notin ct.pending.rerouted:
+        ct.pending.rerouted.incl(forward.env.id)
+        let rname = runnerName(sid)
+        if ct.cat.components.hasKey(rname) and
+            (forward.runnerPid <= 0 or
+             ct.cat.components[rname].pid == forward.runnerPid):
+          # Only drop the entry this forward was routed against: a NEWER
+          # runner may already be registered (a replacement), and dropping
+          # that would retire a live process's registration.
+          ct.cat.dropComponent(rname)
+        natsSubscription_Destroy(forward.sub)
+        ct.pending.forwards.delete(i)
+        # Re-route AFTER the loop: routeSessionCall -> ensureRunner pumps
+        # this same forward list (pumpSessionForwards is re-entrant), and
+        # mutating the seq we are iterating would corrupt the scan.
+        reroutes.add((forward.env, forward.reply))
+        continue
+      errorCode = "session-runner-exited"
+      responseError = "session runner exited before replying; turn outcome unknown"
+      remove = true
     elif st != NATS_TIMEOUT:
       responseError = "session runner inbox: " & getErrorString(st)
       remove = true
@@ -2224,6 +2259,9 @@ proc pumpSessionForwards*(ct: CoreTools) =
       remove = true
 
     if remove:
+      # The re-route guard is per in-flight call: once this forward is done,
+      # forget the id so a long-lived core does not accumulate them.
+      ct.pending.rerouted.excl(forward.env.id)
       if responseError.len > 0:
         response = errorEnvelope(forward.env.id, errorCode, responseError)
       try:
@@ -2235,6 +2273,15 @@ proc pumpSessionForwards*(ct: CoreTools) =
       ct.pending.forwards.delete(i)
     else:
       inc i
+  for (env, reply) in reroutes:
+    if ct.routeSession != nil:
+      ct.routeSession(env, reply)
+    else:
+      try:
+        if reply.len > 0:
+          ct.nc.publish(reply, errorEnvelope(env.id, "session-runner-exited",
+            "session runner exited before replying; turn outcome unknown").encode())
+      except CatchableError: discard
 
 proc pumpCoreWhileBusy*(ct: CoreTools) =
   ## Serve core's own svc.core.call surface while a turn dispatch is
