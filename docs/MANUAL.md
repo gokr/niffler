@@ -5271,11 +5271,12 @@ timer starts with the connection and stops at close, and a panicking idle
 handler is logged, never fatal. Prefer it to a component thread whenever
 “every N seconds” is all you need.
 
-Nim's arbitrary-envelope request helper continues pumping only raw tap
-subscriptions while it waits. Tool and event handlers remain non-nested, while
-an observer can timestamp the target request and reply during an
-`observe_request`. Trace durations and expiry use a monotonic clock; displayed
-`at` values remain wall-clock epoch seconds.
+Nim's arbitrary-envelope request helper pumps raw tap subscriptions and serves
+queued calls re-entrantly while it waits (bounded by `maxReentrantDepth`, and
+suppressed inside `withExclusive`), so handlers stack on one thread rather than
+remaining non-nested. An observer can timestamp the target request and reply
+during an `observe_request`. Trace durations and expiry use a monotonic clock;
+displayed `at` values remain wall-clock epoch seconds.
 
 Structured logs publish an event on the exact subject `ev.log.<component>` with
 `{component, level, msg, ctx?, at}`. Levels are `debug`, `info`, `warn`, and
@@ -5448,8 +5449,10 @@ and it is a *pointer*, not the reply:
   `contradicted` / `unverified` with any downgrade), `checkCounts`
   (`contradicted`, `checked`) and — only when a receipt refuted a claim —
   `falseCompletions`. The verdict precedes the prose, so a parent that reads
-  only the summary already knows what did not check out; `agent_status`
-  re-derives it on demand. A verdict only **downgrades** — it never turns a
+  only the summary already knows what did not check out; it is written onto the
+  terminal `agentjob` record in the same write as the status, so a poller never
+  sees a settled job without its check, and `agent_status` re-derives it on
+  demand when absent. A verdict only **downgrades** — it never turns a
   settlement into a failure — and a prose-only or advisory child carries no
   check (see
   [WIRE.md](WIRE.md#completion-claims-toolreceipt-false_completions)).
