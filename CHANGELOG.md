@@ -154,6 +154,19 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   write transactions never contend for the SQLite write lock or a TiDB
   transaction session. `docs/MANUAL.md` reflects the change.
 
+- **Pumping now serves subscription events, and short in-handler pauses
+  pump.** `tick`, `runCmd`'s wait hook and `requestEnvelope` now serve
+  `comp.on` subscription event handlers alongside raw taps and queued calls,
+  so events such as `ev.workspace.opened` (lsp warmup, memory birth recall,
+  repomap auto-map) and memory's post-compaction recall no longer wait out
+  another conversation's long handler. `ev.sys.drain` stays on the main loop,
+  a `withExclusive` section defers events like calls, and `maxReentrantDepth`
+  now counts tap, event and call frames alike. The Nim SDK gained
+  `sleepPumping(ms)`, which ticks in ~25 ms slices for short bounded pauses
+  inside a handler, used by `processes.killEntry`, `lsp.dispose` and the lsp
+  hover settle; the lsp workspace census and `von`'s drain wait also tick
+  while working. `docs/MANUAL.md` and `AGENTS.md` document the rules.
+
 ### Fixed
 
 - **Cross-session head-of-line blocking in Nim components.** One process
@@ -192,6 +205,22 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`docs/MANUAL.zh.md` now lists `embed` among `models_list`'s arguments**,
   matching the English manual and the tool schema.
+
+- **A retiring session runner drains queued calls before departing.** Idle
+  retirement now waits a short grace (at most 0.5 s), flushes the connection
+  and serves any calls queued on its subscription before unsubscribing and
+  publishing `reg.depart`; a call served during the grace resets the idle
+  clock. This closes the window where a call published against a still-listed
+  runner was discarded by unsubscribe and reported as "session runner exited
+  before replying; turn outcome unknown". `routeSessionCall` now pumps the
+  catalog and re-checks runner liveness before publishing, spawning a
+  replacement if the runner departed in the meantime.
+
+- **A malformed session call envelope gets a `bad-envelope` reply instead of
+  crashing the runner.** Envelope decoding now happens inside error handling
+  and salvages the call id leniently so the caller receives a correlating
+  `bad-envelope` error rather than the runner process dying and leaving the
+  call to time out.
 
 ## [0.7.0] — 2026-12-11
 
