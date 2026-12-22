@@ -222,6 +222,18 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `bad-envelope` error rather than the runner process dying and leaving the
   call to time out.
 
+- **A 503 on a session forward re-routes to a fresh runner instead of failing
+  the call.** When a runner unsubscribes as it idle-retires and its
+  `reg.depart` has not yet reached core's catalog, the forward publish gets a
+  NATS no-responders error. Because a 503 means nothing ran the call, core now
+  drops the stale registration (only when its pid still matches the one the
+  forward was routed to), destroys the inbox, and re-routes the envelope once
+  through `routeSession`; a second 503 still reports
+  `session-runner-exited`. The re-route is deferred until after the forward
+  scan so re-entrant routing cannot mutate the list mid-iteration.
+  `tests/t_core_requests` pins the re-route, the stale-registration drop, and
+  the absence of a dead-runner error for the caller.
+
 ## [0.7.0] — 2026-12-11
 
 Niffler 0.7.0 makes autonomous work easier to trust and easier to steer. A
