@@ -108,6 +108,22 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   written, where an offset would shift) and honest about a store page-cap
   truncation.
 
+- **`withExclusive` and `niffler/httpx` — the two remaining pump seams.** The
+  Nim SDK gained `withExclusive`, a critical-section wrapper for check-then-act
+  state over shared module state: while it runs, a wait still pumps taps but
+  serves no queued call re-entrantly. `locks` wraps `lock_acquire` and
+  `lock_release` in it — a nested acquire between the conflict check and the
+  lease-table update could otherwise grant the same path twice.
+  `sdk/niffler/httpx` is a small pumped HTTP client that runs one `curl`
+  request through `runArgv`'s pumped wait loop instead of `std/httpclient`;
+  `plugins`, `skills`, `observe`, `jev` and `von` now use it. Both store
+  engines' read tools (`get`, `list`, `search`, `instance_list`) and
+  `mcp_servers`/`mcp_search` are registered concurrent reads, and `repomap`
+  yields between files and directories so a large workspace pass does not hold
+  its component. `tests/t_sdk_pump` pins both seams (a `tick()`-waiting
+  handler serves a queued call; a `withExclusive` section does not) against a
+  real component, and `docs/MANUAL.md` and `AGENTS.md` document the rules.
+
 ### Changed
 
 - **The website now covers the whole 0.7.0 surface.** The release line links
@@ -128,6 +144,95 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `truncated: true` when the page cannot fit the bus payload. The tool's
   input schema maximum and `docs/MANUAL.md` are updated to match, and a unit
   test pins both the raised ceiling and a 650-row page.
+
+- **The stores serve reads concurrently.** `store-sqlite` and `store-tidb`
+  registered every tool on the serial lane and pinned their pools to a single
+  connection, so a slow search (FTS plus 1000-row pages) or a large list held
+  the lane and blocked every other session's `get`/`list`/`put`. Both engines
+  now mark `get`, `list`, `search` and `instance_list` as Go `ToolConcurrent`
+  and open a 16-connection pool; writes stay serialized by the SDK, so two
+  write transactions never contend for the SQLite write lock or a TiDB
+  transaction session. `docs/MANUAL.md` reflects the change.
+
+- **Pumping now serves subscription events, and short in-handler pauses
+  pump.** `tick`, `runCmd`'s wait hook and `requestEnvelope` now serve
+  `comp.on` subscription event handlers alongside raw taps and queued calls,
+  so events such as `ev.workspace.opened` (lsp warmup, memory birth recall,
+  repomap auto-map) and memory's post-compaction recall no longer wait out
+  another conversation's long handler. `ev.sys.drain` stays on the main loop,
+  a `withExclusive` section defers events like calls, and `maxReentrantDepth`
+  now counts tap, event and call frames alike. The Nim SDK gained
+  `sleepPumping(ms)`, which ticks in ~25 ms slices for short bounded pauses
+  inside a handler, used by `processes.killEntry`, `lsp.dispose` and the lsp
+  hover settle; the lsp workspace census and `von`'s drain wait also tick
+  while working. `docs/MANUAL.md` and `AGENTS.md` document the rules.
+
+### Fixed
+
+- **Cross-session head-of-line blocking in Nim components.** One process
+  serves a component's `svc.<name>.call` queue group on a single thread, so a
+  handler waiting on its child shell, an HTTP call or a bus request held every
+  other session's call to that component (measured: an `echo` waited 2.86 s
+  behind a `sleep 3` in `bash`). The SDK now pumps while a handler waits:
+  `procutil.runCmd`'s wait loop calls an installed `onWait` hook (`pumpTaps` +
+  `pumpCallsReentrant`, bounded by `maxReentrantDepth` = 8), `tick(comp)`
+  exposes the same pass to hand-rolled wait loops, `request`/`requestEnvelope`
+  poll the reply inbox with a positive budget instead of calling blocking
+  `natsConnection_Request`, and the dispatcher saves and restores
+  `c.sessionContext` around every dispatch. Wait loops in `agent_wait`,
+  `processes`, `lsp`, `fabric`, `compaction` and `fetch` call `tick`, and
+  `pumpTaps` polls tap subscriptions at 1 ms instead of 25 ms per binding so
+  a tap-owning component no longer pays ~100 ms per `comp.request`.
+
+- **Re-entrancy safety for handler state.** Because re-entrant handlers stack
+  on one thread rather than running in parallel, module-level state is now
+  saved/restored or scoped: `grep`'s call gate and `edit`'s outline budget are
+  saved around each call, `bash`, `builder`, `agent` and `fabric` check the
+  cancel stash for the running session before draining the subscription,
+  `expert` publishes its frame before refreshing knowledge, merges the refresh
+  instead of clobbering nested events, and defers judgment until the refresh
+  lands, and `lsp` stashes replies addressed to a nested request in
+  `pendingReplies` instead of dropping them. `compaction`'s `auxiliaryChat`
+  and `fabric`'s guest wait loops also tick while waiting, so a long summary
+  or guest run no longer queues other sessions behind it.
+
+- **A settled agent job can no longer be observed without its completion
+  verdict.** The completion tap and `resolveStale` now write the adjudication
+  (`check`, `checkCounts`, `falseCompletions`) in the same terminal job-record
+  write instead of merging it in a later `emitNotice` write, which became
+  observable once handlers pump while waiting (`tests/t_evidence`);
+  `emitNotice`'s merge remains the fallback.
+
+- **`docs/MANUAL.zh.md` now lists `embed` among `models_list`'s arguments**,
+  matching the English manual and the tool schema.
+
+- **A retiring session runner drains queued calls before departing.** Idle
+  retirement now waits a short grace (at most 0.5 s), flushes the connection
+  and serves any calls queued on its subscription before unsubscribing and
+  publishing `reg.depart`; a call served during the grace resets the idle
+  clock. This closes the window where a call published against a still-listed
+  runner was discarded by unsubscribe and reported as "session runner exited
+  before replying; turn outcome unknown". `routeSessionCall` now pumps the
+  catalog and re-checks runner liveness before publishing, spawning a
+  replacement if the runner departed in the meantime.
+
+- **A malformed session call envelope gets a `bad-envelope` reply instead of
+  crashing the runner.** Envelope decoding now happens inside error handling
+  and salvages the call id leniently so the caller receives a correlating
+  `bad-envelope` error rather than the runner process dying and leaving the
+  call to time out.
+
+- **A 503 on a session forward re-routes to a fresh runner instead of failing
+  the call.** When a runner unsubscribes as it idle-retires and its
+  `reg.depart` has not yet reached core's catalog, the forward publish gets a
+  NATS no-responders error. Because a 503 means nothing ran the call, core now
+  drops the stale registration (only when its pid still matches the one the
+  forward was routed to), destroys the inbox, and re-routes the envelope once
+  through `routeSession`; a second 503 still reports
+  `session-runner-exited`. The re-route is deferred until after the forward
+  scan so re-entrant routing cannot mutate the list mid-iteration.
+  `tests/t_core_requests` pins the re-route, the stale-registration drop, and
+  the absence of a dead-runner error for the caller.
 
 ## [0.7.0] — 2026-12-11
 
