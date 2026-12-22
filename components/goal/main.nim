@@ -31,7 +31,7 @@
 ## drainGoal), never as a rewrite of the frozen system prompt: a goal change
 ## must not cost a prompt-cache rebuild.
 
-import std/[json, os, strutils, times]
+import std/[json, strutils, times]
 import niffler/sdk
 import niffler/goalrecord
 

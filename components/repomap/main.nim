@@ -26,7 +26,7 @@
 ## fail a conversation. Cache: per-file JSON under var/repomap-tags/
 ## (mtime-keyed, the aider pattern); a cache failure degrades to in-memory.
 
-import std/[json, os, sequtils, strutils, tables, times]
+import std/[json, os, sequtils, strutils, times]
 
 import checksums/sha1
 import natsnim

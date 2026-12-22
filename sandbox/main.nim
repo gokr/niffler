@@ -370,7 +370,7 @@ proc runWithLandlock(req: LaunchRequest): int =
         stderr.writeLine "niffler-sandbox: " & why
         quit(125)
       let dir = effectiveDir(req)
-      if dir.len > 0: discard chdir(dir)
+      if dir.len > 0: discard chdir(dir.cstring)
       var argv = allocCStringArray(req.argv)
       discard execvp(argv[0], argv)
       stderr.writeLine "niffler-sandbox: cannot exec " & req.argv[0]

@@ -3765,11 +3765,11 @@ proc attemptCompaction*(ct: CoreTools, p: var Persister,
   # a summarizer that only sees the covered messages can paraphrase the
   # objective, and three generations of paraphrase is drift.
   var goalObjective = ""
-  block:
+  block goalContext:
     # Local catalog check before the round trip — see drainGoal's note. A
     # compaction is rare, but the same rule holds: never pay a timeout to
     # discover an optional component is absent.
-    if ct.cat.toolSchema("goal_context") == nil: break
+    if ct.cat.toolSchema("goal_context") == nil: break goalContext
     try:
       let ctx = ct.dispatchSubjectCall("svc.goal.call", "goal_context",
         %*{"__session": {"session": p.convId}, "baseline": false}, 4000)
