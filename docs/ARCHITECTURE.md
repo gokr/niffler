@@ -107,7 +107,11 @@ call — turn-starting included — rides its private forwarding inbox
 (`routeSessionCall`) and is completed by `pumpSessionForwards`, so separate
 conversations overlap while each runner stays the serialization boundary
 for its own conversation (a mid-turn runner refuses further turns with
-`busy`).
+`busy`). A retiring runner drains queued calls through a short grace and
+publishes `reg.depart` only after its unsubscribe is flushed, and core pumps
+the catalog and re-checks liveness before forwarding; a forward that still
+hits a just-retired runner (`no responders`) drops the stale registration and
+is re-routed once to a fresh one.
 
 ## What is deliberately outside core
 

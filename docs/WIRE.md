@@ -527,7 +527,8 @@ Rules:
   `message` is human text.
 - A request carrying malformed JSON or a non-`call` envelope receives a
   `bad-envelope` error when it has a reply subject. Decodable inputs preserve
-  their envelope id in that reply.
+  their envelope id in that reply; a session runner salvages a top-level `id`
+  from malformed JSON when it can and stays serving after replying.
 - Interactive frontends (UIs) register with `"client": true` in reg.publish.
   A core spawned with `NIF_AUTOSTART=1` (the SDK's `ensureHarness`) exits
   when the last interactive client departs; a manually started core never
@@ -1039,10 +1040,18 @@ calling `core.spawn`) are served from the dispatch's idle slot, and
 `session` calls never block core — each rides its private forwarding inbox
 (`routeSessionCall`) and is completed by `pumpSessionForwards`, so separate
 conversations' turns overlap while a mid-turn conversation refuses further
-turns with `busy` — turns never nest. A forward returns `session-runner-exited`
-if its runner dies without replying, or `session-forward-timeout` after 30
-minutes. Neither is a cancellation or a guarantee that no effects landed;
-clients must not automatically resubmit the turn.
+turns with `busy` — turns never nest. Core pumps the catalog and re-checks the
+runner before publishing; an idle runner serves through a short grace (at most
+0.5 s), flushes and drains anything queued, then unsubscribes (flushing the
+UNSUB) before publishing `reg.depart` (departure stays last); a real call during
+the grace resets the idle clock. A NATS 503 (`no responders`) on a forward's
+inbox means nothing ran the call: core drops the stale registration (only one
+still naming that runner's pid) and re-routes the envelope once to a fresh
+runner; a second 503 reports `session-runner-exited`. A forward returns
+`session-runner-exited` if its runner dies without replying, or
+`session-forward-timeout` after 30 minutes. Neither is a cancellation or a
+guarantee that no effects landed; clients must not automatically resubmit the
+turn.
 
 - Presence = connection; component death detected by core via NATS disconnect
   plus `reg.depart` (graceful) vs silence (crash). A crash is **propagated**:
