@@ -1910,6 +1910,48 @@ inner invoke. The reply is `{ok: true, result: <tool result>}`; malformed
 arguments answer `invoke needs tool and object arguments`. Because it runs no
 turn, it never consumes a stop — "Cancellation" states the rule.
 
+### Workspace loss and recovery (a dead `cwd`)
+
+A conversation's workspace directory can disappear while the conversation lives
+on: the reported shape is `git_worktree {op: rm}` (or `/worktree rm`) on a
+branch that had just been merged, after which every call failed with
+`cwd is not a directory: …` — including the control calls that would have
+repointed the conversation, so the session was unrecoverable from inside
+itself.
+
+Every session call now settles that FIRST, before any other argument is
+interpreted:
+
+- a stored `cwd` that is no longer an existing directory falls back to
+  `NIF_ROOT`, the header records `cwd: <root>, cwdPinned: false` (a fallback is
+  not a choice, so the conversation is repinnable again), a
+  `core: WARNING conversation … workspace … no longer exists` line is logged,
+  `ev.workspace.opened` is published for the new tree, and the next turn
+  APPENDS a `notice {kind: "workspace-lost", lost, landed}` user message so the
+  model reads why its earlier paths stopped resolving. History only — the
+  frozen prefix is untouched, so a recovery costs no prompt-cache rebuild.
+- an explicit `cwd` on such a conversation is accepted whatever the turn count
+  says (immutability cannot protect a tree that is gone) and, being a move out
+  of a dead workspace, lands with `cwdPinned: false` again — the human's real
+  choice was the tree they removed.
+- worktree `isolation` is reset to `shared` in the same step, and the header's
+  `isolation` is cleared: a fence that confines writes to a deleted tree is the
+  same stale fact as the dead path, and only a LINKED worktree can satisfy it.
+- an empty `cwd` on a dead workspace is the recovery request: land on the
+  harness root. On a LIVE workspace it keeps its old meaning (refused — omit the
+  key to leave the workspace alone).
+- an explicit `cwd` naming a directory that does not exist is still refused
+  with `cwd is not a directory`: a removed tree is recoverable, a typo is not a
+  workspace. The one echo that is accepted is the corpse itself: a client
+  launched in the removed tree sends its own launch directory as `cwd` on every
+  fresh turn, and answering "not a directory" to a path core already knows is
+  gone re-creates the dead end — that request lands on the fallback like the
+  empty one.
+
+`session_info` reports a vanished workspace instead of omitting it:
+`workspace {root: "<dead path>", missing: true, fallback: "<NIF_ROOT>"}`, so a
+client can show the human what happened before the next call repairs it.
+
 ### Attachments (images in a turn)
 
 `svc.session.<id>.call` accepts `attachments` beside `content`: an array of

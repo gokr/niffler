@@ -1683,11 +1683,30 @@ separate replaceable component — [COMPACTION.md](COMPACTION.md)):
   force is still a choice: it persists the pin, so the default becomes chosen
   like any other workspace. Once a workspace IS chosen it is immutable after
   the first turn, because a resume must resolve context and paths exactly as
-  the original turn did. While the conversation is still pristine (no turn anywhere — asked of
-  the store, not of the runner's memory) an explicit `cwd` also re-resolves the
-  constitution: nothing has reached a provider, so there is no cached prompt
-  prefix to invalidate. An empty `cwd` is not a choice — it is refused rather
-  than read as the harness root, so omit the key to leave the workspace alone.
+  the original turn did — with one exception: a workspace whose directory has
+  been DELETED (a merged branch's worktree removed while the conversation kept
+  going) is recoverable. Core notices at the next session call that the stored
+  path is not a directory, falls back to the harness root, records the fallback
+  as **unchosen** (`cwdPinned: false`, so it is repinnable again), appends a
+  `workspace-lost` notice to the transcript so the model reads why its earlier
+  paths no longer resolve, and publishes `ev.workspace.opened` for the new tree.
+  `session_info` reports such a workspace as `workspace {root, missing: true,
+  fallback}`, and an empty `cwd` on a dead workspace means "land on the harness
+  root". Worktree `isolation` is cleared to `shared` in the same step: it
+  confines writes to a tree that no longer exists. Immutability protects a
+  resume's identical context; it cannot protect a tree that is gone, and the
+  alternative is a conversation nobody can work in or repair. An explicit `cwd`
+  naming a directory that does not exist is still refused — a removed tree is
+  recoverable, a typo is not a workspace. The one echo that is accepted is the
+  dead path itself: a client started in the removed tree resends its launch
+  directory on every fresh turn, so that request lands on the fallback rather
+  than re-creating the dead end. While the conversation is still
+  pristine (no turn anywhere — asked of the store, not of the runner's memory)
+  an explicit `cwd` also re-resolves the constitution: nothing has reached a
+  provider, so there is no cached prompt prefix to invalidate. An empty `cwd`
+  is not a choice — it is refused rather than read as the harness root, so omit
+  the key to leave the workspace alone (the one exception is the dead workspace
+  above, where it IS the recovery request).
   The `session` status readback reports `cwd` and `cwdPinned`, so a client can
   say which case applies before hitting the refusal. Session runners rewrite
   path-shaped tool arguments at dispatch: bash runs with `cwd` set to the
@@ -3048,6 +3067,12 @@ tree first).
 - Persisted in the header, restored on resume, mutable between calls, and
   reported as `isolation` on the session status readback and in
   `session_info.workspace`.
+- **A removed worktree clears it.** Isolation confines writes to the
+  conversation's own tree; when that tree is deleted (`git_worktree {op: rm}`,
+  `/worktree rm`) the policy has no subject left. Core falls the conversation
+  back to the harness root and resets `isolation` to `shared` in the same step,
+  rather than leaving a fence pointing at a path that is not there (see
+  [WIRE.md "Workspace loss and recovery"](WIRE.md#workspace-loss-and-recovery-a-dead-cwd)).
 
 `/workspace` (client) shows `writable`, the derived claim set, so what you are
 told is what you have: the fence and the readback are computed by one rule
