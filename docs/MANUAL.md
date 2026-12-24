@@ -3082,7 +3082,8 @@ report starts lying.
 ### What the model is told
 
 `session_info` carries a `workspace` block: `root`, `roots`, `linked`, `branch`,
-`primaryRoot`, `submodule`, `isolation` and `writable`. This is reported from
+`primaryRoot`, `submodule`, `isolation` and `writable` — or `root`, `missing:
+true` and `fallback` when the stored directory is gone. This is reported from
 the **stored header**, not the process cwd, because a runner may have been
 started without one and `session_info` also inspects other conversations. The
 same facts ride private dispatch context (`__workspace`) for components; neither
