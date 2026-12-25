@@ -428,9 +428,16 @@ itself as component
 session is visible before its first message, and emits the same
 `ev.session.<id>.*` events as the classic in-core loop. Sessions are ephemeral: history lives
 in the store, so a fresh runner resumes the conversation on the next call. A
-runner with no session call for `NIF_RUNNER_IDLE_S` (default 600 s) retires
-gracefully and is re-created on the next call; the idle clock is stamped when
-a turn finishes, so a long turn counts as activity, not idleness.
+runner with no session call for `NIF_RUNNER_IDLE_S` (default 600 s) enters a
+short retirement grace (at most 0.5 s): it keeps serving, flushes and drains
+calls already queued on its subscription, then unsubscribes, flushes the UNSUB
+and announces `reg.depart` last; a call served during the grace resets the
+idle clock. The next call spawns a fresh runner. The idle clock is stamped
+when a turn finishes, so a long turn counts as activity, not idleness. Before
+publishing a forward core re-checks that the runner is still live; a forward
+whose runner inbox has no responder (a stale registration) drops the stale
+registration when it still names the routed process and is re-routed once to
+a fresh runner, with a second failure returning `session-runner-exited`.
 Killing a runner kills only that conversation — the process is the unit of
 isolation. Turns never nest either way. Beyond `.call` a runner serves five
 per-conversation subjects, each carrying the same session id: `.steer`
@@ -786,7 +793,7 @@ see [The `.env` file](#the-env-file)) and inherit core's environment. `NIF_BIN_D
 | `NIF_REPOMAP_MIN_BYTES` | append content gate: a rendered map below this many bytes is a stub and is withheld. The gates are append-only — `repo_map` is never gated | `800` |
 | `NIF_REPOMAP_MIN_SYMBOLS` | append content gate: rendered symbol-row minimum. The gates are append-only — `repo_map` is never gated | `25` |
 | `NIF_REPOMAP_MIN_FILES` | append content gate: symbol-bearing file minimum. The gates are append-only — `repo_map` is never gated | `5` |
-| `NIF_RUNNER_IDLE_S` | a session runner with no session call for this long retires; the next call spawns a fresh one (subagent children re-ensure on demand) | `600` |
+| `NIF_RUNNER_IDLE_S` | a session runner with no session call for this long retires after a short grace that drains already-queued calls; the next call spawns a fresh one (subagent children re-ensure on demand) | `600` |
 | `NIF_JEV_URL` | loopback HTTP endpoint implementing the System One contract that `jev` asks. Must be `http`, host `127.0.0.1`/`localhost`/`[::1]`, exact path `/v1/systemone`, no credentials/query/anchor and no redirects — decision inputs carry private repo context, so remote endpoints are refused | `http://127.0.0.1:8000/v1/systemone` |
 | `NIF_JEV_BACKEND` / `NIF_JEV_MODEL` | backend label echoed in results, and the model id sent to that backend | `von` / `von-1.1` |
 | `NIF_JEV_SHADOW` | per-turn shadow observations: at every turn start `jev` queues up to two independent judgments (installed skills; discoverable on-demand tools via a lexical query from the task) and records them in store kind `jevshadow` — never surfacing anything to the model. `0`/`false`/`no`/`off` disables. An absent backend writes no record: one `ev.log.jev` warning, then silent cooldowns | `1` |
@@ -5474,7 +5481,9 @@ and it is a *pointer*, not the reply:
   (`contradicted`, `checked`) and — only when a receipt refuted a claim —
   `falseCompletions`. The verdict precedes the prose, so a parent that reads
   only the summary already knows what did not check out; `agent_status`
-  re-derives it on demand. A verdict only **downgrades** — it never turns a
+  re-derives it on demand, and the verdict is written onto the terminal
+  `agentjob` record in the same write as its status. A verdict only
+  **downgrades** — it never turns a
   settlement into a failure — and a prose-only or advisory child carries no
   check (see
   [WIRE.md](WIRE.md#completion-claims-toolreceipt-false_completions)).

@@ -760,6 +760,13 @@ turn to `svc.session.<id>.call`. Clients keep a single stable address
 (`svc.core.call`); runners are ephemeral — history lives in the store,
 a fresh runner resumes the conversation on the next call.
 
+A runner with no session call for `NIF_RUNNER_IDLE_S` (default 600 s) enters
+a short retirement grace (`min(idle, 0.5 s)`): it keeps serving, then flushes
+and drains anything the server already queued on its subscription before it
+unsubscribes, flushes the UNSUB, and publishes `reg.depart` last. A call
+served during the grace resets the idle clock. A malformed call envelope with
+a reply subject gets a `bad-envelope` reply and the runner keeps serving.
+
 Session subjects (the runner emits during a turn as
 `ev.session.<sessionId>.<kind>` — one subject hierarchy per conversation,
 so a client watching one conversation subscribes `ev.session.<id>.>` and
@@ -1039,7 +1046,13 @@ calling `core.spawn`) are served from the dispatch's idle slot, and
 `session` calls never block core — each rides its private forwarding inbox
 (`routeSessionCall`) and is completed by `pumpSessionForwards`, so separate
 conversations' turns overlap while a mid-turn conversation refuses further
-turns with `busy` — turns never nest. A forward returns `session-runner-exited`
+turns with `busy` — turns never nest. Before publishing, `routeSessionCall`
+pumps the catalog and re-checks that the runner is still live, so a runner
+that has just unsubscribed is replaced rather than addressed. If a runner
+inbox still answers NATS no-responders (503 — nothing ran the call), core
+drops the stale registration (only when it still names the routed PID) and
+re-routes the envelope once to a freshly ensured runner; a second 503 is
+reported as `session-runner-exited`. A forward returns `session-runner-exited`
 if its runner dies without replying, or `session-forward-timeout` after 30
 minutes. Neither is a cancellation or a guarantee that no effects landed;
 clients must not automatically resubmit the turn.
@@ -2061,8 +2074,9 @@ turn, so its idle-slot pump (`pumpCoreWhileBusy`) cannot serve the call
 inline; it forwards the session call — control and turn-starting alike —
 through a private inbox (`routeSessionCall`) to the conversation's runner,
 which serves it now or refuses it `busy` when the conversation is mid-turn.
-Nothing is stashed: the forward either reaches a runner or the caller gets
-an explicit error reply.
+Nothing is stashed: a forward whose runner inbox has no responder is re-routed
+once to a freshly ensured runner (a stale registration is dropped first), and
+otherwise the caller gets an explicit error reply.
 - **`svc.session.<id>.call` (a client addressing the runner directly)** — the
 runner's own idle-slot pump (`pumpBusyCall`, `ct.callSub`) refuses everything
 it sees mid-turn with the same `busy`, since serving any of it would mean
@@ -2781,7 +2795,11 @@ verdict first, then the summary. Every downgrade names the specific missing or
 contradicted receipt.
 
 `agent_status` re-derives the same verdict on demand, so a parent that drained
-the notice — or was idle past the wake budget — still gets the check.
+the notice — or was idle past the wake budget — still gets the check. The
+verdict is written onto the terminal `agentjob` record in the same store write
+as the status — on the completion tap and on stale-job resolution — so a job
+observed as terminal never lacks the check for the claim that settled it; the
+settlement notice carries the same fields.
 
 ### `false_completions`
 

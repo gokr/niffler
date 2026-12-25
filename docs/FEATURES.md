@@ -127,7 +127,9 @@ window"; [WIRE.md](WIRE.md) "Subjects", "Approvals", "Attachments".
   any call that needs the running turn is refused `busy` immediately; a
   control-only call (`title`, `provider`, `model`, `thinking`, `approvals`,
   `limits`, `roots`) is served mid-turn and reports `appliesTo: "next-turn"`.
-- Idle retirement and re-creation; readiness polling; mid-wait corpse reaping.
+- Idle retirement with a short drain grace, re-creation on demand and one-shot
+  re-route of a stale runner forward; readiness polling; mid-wait corpse
+  reaping.
 - Session call surface: `content`, `provider`, `model`, `thinking`, `title`,
   `cwd`, `profile`, `discovery`, `tools`, `maxRounds`, `maxCalls`, `maxTokens`,
   `approvals`, `limits`, `isolation`, `sandbox`, `roots`, `stop`, `invoke`,
