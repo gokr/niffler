@@ -430,14 +430,19 @@ session is visible before its first message, and emits the same
 in the store, so a fresh runner resumes the conversation on the next call. A
 runner with no session call for `NIF_RUNNER_IDLE_S` (default 600 s) retires
 gracefully and is re-created on the next call; the idle clock is stamped when
-a turn finishes, so a long turn counts as activity, not idleness.
+a turn finishes, so a long turn counts as activity, not idleness. Retirement
+drains first: after the idle limit the runner keeps serving for a short grace
+(`min(idle limit, 0.5 s)`), serves and drains anything queued (a real call
+resets the idle clock), and only an empty drain unsubscribes and finally
+publishes `reg.depart`, so a call routed during the retirement window is not
+lost.
 Killing a runner kills only that conversation — the process is the unit of
-isolation. Turns never nest either way. Beyond `.call` a runner serves five
+isolation. Turns never nest either way. Beyond `.call` a runner serves six
 per-conversation subjects, each carrying the same session id: `.steer`
 (mid-turn steering), `.advise` (expert advice, answered from the idle slot),
 `.map` (repo-map auto-append), `.diag` (asynchronous diagnostics pushed by
-`edit`) and `.tool` (the nested session-call proxy used by fabric and
-subagents).
+`edit`), `.memory` (bounded memory recall, appended as history) and `.tool`
+(the nested session-call proxy used by fabric and subagents).
 
 Deleting a conversation is one gated core tool, hidden from the LLM:
 `conversation_delete` stops that conversation's runner first (a live turn
@@ -786,7 +791,7 @@ see [The `.env` file](#the-env-file)) and inherit core's environment. `NIF_BIN_D
 | `NIF_REPOMAP_MIN_BYTES` | append content gate: a rendered map below this many bytes is a stub and is withheld. The gates are append-only — `repo_map` is never gated | `800` |
 | `NIF_REPOMAP_MIN_SYMBOLS` | append content gate: rendered symbol-row minimum. The gates are append-only — `repo_map` is never gated | `25` |
 | `NIF_REPOMAP_MIN_FILES` | append content gate: symbol-bearing file minimum. The gates are append-only — `repo_map` is never gated | `5` |
-| `NIF_RUNNER_IDLE_S` | a session runner with no session call for this long retires; the next call spawns a fresh one (subagent children re-ensure on demand) | `600` |
+| `NIF_RUNNER_IDLE_S` | a session runner with no session call for this long retires (after a short drain grace); the next call spawns a fresh one (subagent children re-ensure on demand) | `600` |
 | `NIF_JEV_URL` | loopback HTTP endpoint implementing the System One contract that `jev` asks. Must be `http`, host `127.0.0.1`/`localhost`/`[::1]`, exact path `/v1/systemone`, no credentials/query/anchor and no redirects — decision inputs carry private repo context, so remote endpoints are refused | `http://127.0.0.1:8000/v1/systemone` |
 | `NIF_JEV_BACKEND` / `NIF_JEV_MODEL` | backend label echoed in results, and the model id sent to that backend | `von` / `von-1.1` |
 | `NIF_JEV_SHADOW` | per-turn shadow observations: at every turn start `jev` queues up to two independent judgments (installed skills; discoverable on-demand tools via a lexical query from the task) and records them in store kind `jevshadow` — never surfacing anything to the model. `0`/`false`/`no`/`off` disables. An absent backend writes no record: one `ev.log.jev` warning, then silent cooldowns | `1` |
@@ -5296,11 +5301,13 @@ timer starts with the connection and stops at close, and a panicking idle
 handler is logged, never fatal. Prefer it to a component thread whenever
 “every N seconds” is all you need.
 
-Nim's arbitrary-envelope request helper continues pumping only raw tap
-subscriptions while it waits. Tool and event handlers remain non-nested, while
-an observer can timestamp the target request and reply during an
-`observe_request`. Trace durations and expiry use a monotonic clock; displayed
-`at` values remain wall-clock epoch seconds.
+Nim's arbitrary-envelope request helper (`requestEnvelope`) pumps with `tick`
+while it waits — raw taps, subscription events and queued calls (bounded by
+`maxReentrantDepth`, and a `withExclusive` section defers calls and events) —
+so a handler waiting on it does not stall other sessions, while an observer can
+still timestamp the target request and reply during an `observe_request`.
+Trace durations and expiry use a monotonic clock; displayed `at` values remain
+wall-clock epoch seconds.
 
 Structured logs publish an event on the exact subject `ev.log.<component>` with
 `{component, level, msg, ctx?, at}`. Levels are `debug`, `info`, `warn`, and

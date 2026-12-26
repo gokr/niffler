@@ -652,6 +652,14 @@ svc.session.<id>.diag   # fire-and-forget event envelope {conversationId, path, 
                         #   to history once; a clean:true whole-file verdict is
                         #   display/storage-only (kind diagnostic) and never enters
                         #   model history. A cold or absent server yields a one-line note
+svc.session.<id>.memory # fire-and-forget event envelope {block, why} from the
+                        #   memory component: a bounded recall block the runner
+                        #   appends to history once (append-only, never the
+                        #   frozen prefix)
+svc.session.<id>.tool   # nested session-call proxy for session-context tools
+                        #   (fabric, agent): call envelopes validated against the
+                        #   dispatch's lease (see "Nested-call leases (keyed)")
+                        #   and answered through the normal dispatch gate
 cancel.<component>     # turn-cancel side-channel (see "Cancellation"): a runner
                         #   publishes an event envelope {sessionId, tool, ts} when
                         #   it abandons an in-flight dispatch; components opt in
@@ -758,7 +766,10 @@ Session runners: one conversation = one process. The system harness
 `session-<id>` in the catalog is the readiness signal) and forwards the
 turn to `svc.session.<id>.call`. Clients keep a single stable address
 (`svc.core.call`); runners are ephemeral — history lives in the store,
-a fresh runner resumes the conversation on the next call.
+a fresh runner resumes the conversation on the next call. An idle runner
+(`NIF_RUNNER_IDLE_S`) drains queued calls during a short grace before it
+unsubscribes and publishes `reg.depart`; departure is last, so core never sees
+it gone while it still answers.
 
 Session subjects (the runner emits during a turn as
 `ev.session.<sessionId>.<kind>` — one subject hierarchy per conversation,
@@ -1039,8 +1050,15 @@ calling `core.spawn`) are served from the dispatch's idle slot, and
 `session` calls never block core — each rides its private forwarding inbox
 (`routeSessionCall`) and is completed by `pumpSessionForwards`, so separate
 conversations' turns overlap while a mid-turn conversation refuses further
-turns with `busy` — turns never nest. A forward returns `session-runner-exited`
-if its runner dies without replying, or `session-forward-timeout` after 30
+turns with `busy` — turns never nest. Before publishing, `routeSessionCall`
+pumps the catalog and re-checks that the runner registration still names a live
+pid, spawning the replacement if not. A likely stale registration can also show
+up as a publish with no responder (NATS 503 — a runner that unsubscribed as it
+retired before its `reg.depart` reached core); nothing ran that envelope, so
+core drops that stale registration (only when it still names the pid the forward
+was routed to), retires the inbox and re-routes the envelope once through
+`routeSessionCall`. A forward returns `session-runner-exited` if its runner dies
+without replying or a second 503 arrives, or `session-forward-timeout` after 30
 minutes. Neither is a cancellation or a guarantee that no effects landed;
 clients must not automatically resubmit the turn.
 

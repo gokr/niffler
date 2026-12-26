@@ -129,6 +129,36 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   input schema maximum and `docs/MANUAL.md` are updated to match, and a unit
   test pins both the raised ceiling and a 650-row page.
 
+- **A blocking Nim component handler no longer holds its component's pump.**
+  One process serves `svc.<name>.call` on a single thread, so a handler waiting
+  on a child shell, HTTP call or cross-component request used to park every
+  other session's calls to that component (measured: an `echo` waited 2.86 s
+  behind a `sleep 3` in `bash`). The SDK now pumps while it waits:
+  `runCmd`'s wait loop and `tick`/`requestEnvelope` serve queued calls
+  re-entrantly (bounded by `maxReentrantDepth` = 8) and keep taps and
+  subscription events current, `withExclusive` holds a check-then-act section
+  against nested calls, `sleepPumping` ticks a short grace sleep, HTTP helpers
+  go through `niffler/httpx` (`curl` in a pumped wait) instead of
+  `std/httpclient`, and `lsp`/`compaction`/`agent`/`fabric`/`repomap` pump
+  their own wait loops. Both store engines serve reads
+  (`get`/`list`/`search`/`instance_list`) concurrently on a real connection
+  pool while writes stay serialized. Contracts: `tests/t_sdk_pump`,
+  `tests/t_bash`.
+
+### Fixed
+
+- **A retiring session runner drains before it departs, and a forwarded call
+  is re-routed rather than lost.** A runner idle past `NIF_RUNNER_IDLE_S` now
+  keeps serving for a short grace (at most 0.5 s), serves and drains anything
+  queued (a real call resets the idle clock), and only an empty drain
+  unsubscribes and publishes `reg.depart` last; core re-checks runner liveness
+  after pumping the catalog, and a forward that finds no responder (NATS 503 — a
+  runner that already unsubscribed) is re-routed once to a fresh runner instead
+  of reporting `session-runner-exited`, which is now the result only of a
+  second failure or a dead runner. A malformed session call envelope gets a
+  `bad-envelope` reply instead of killing the runner. Contract:
+  `tests/t_core_requests.nim`.
+
 ## [0.7.0] — 2026-12-11
 
 Niffler 0.7.0 makes autonomous work easier to trust and easier to steer. A
