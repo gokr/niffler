@@ -357,25 +357,47 @@ proc main() =
       let maxOutput = max(args{"budget"}{"maxSummaryTokens"}.getInt(2048), 128)
       let cancelId = "compaction." & args{"sessionId"}.getStr("") &
         "." & attemptId
-      var chatArgs = %*{
-        "messages": llmMessages,
-        "tools": formatTools(loaded.meta{"tools"}),
-        "sessionId": cancelId,
-        "cancelId": cancelId,
-        "stream": true,
-        "emitTokens": false,
-        "purpose": "compaction",
-        "maxTokens": maxOutput
-      }
       # Compaction belongs to the parent conversation's model choice. Without
       # these explicit fields llm resolves the mutable global active provider;
       # the 1M-token parent could be summarized by an unrelated 128k backend.
       let provider = args{"provider"}.getStr("")
       let model = args{"model"}.getStr("")
-      if provider.len > 0: chatArgs["provider"] = %provider
-      if model.len > 0: chatArgs["model"] = %model
-      let reply = auxiliaryChat(c, chatArgs, args{"sessionId"}.getStr(""),
-        cancelId, args{"budget"}{"timeoutMs"}.getInt(90_000))
+      # A summary cut off at the cap (`finish_reason: "length"`) used to be an
+      # immediate decline, which sent the ladder to LOSSY trim and threw the
+      # covered span away with no summary at all. A reasoning model spends the
+      # output budget on thinking first — the live case showed completion=4096
+      # with reasoning_chars=9432 and no JSON body — so a truncated answer is
+      # not a verdict about the history, it is a request to ask again with room.
+      # Retry ONCE with a doubled cap (bounded by the runner's own maxTotalOutput
+      # budget when it sent one) and ask for minimal thinking, since the
+      # checkpoint JSON itself is a few hundred tokens.
+      let totalOut = args{"budget"}{"maxTotalOutputTokens"}
+      var capTries = @[maxOutput]
+      let doubled = maxOutput * 2
+      if totalOut != nil and totalOut.kind == JInt and totalOut.getInt(0) > 0:
+        if doubled <= totalOut.getInt(0): capTries.add(doubled)
+      else:
+        capTries.add(doubled)
+      var reply: JsonNode = nil
+      var llmCalls = 0
+      for i, cap in capTries:
+        var chatArgs = %*{
+          "messages": llmMessages,
+          "tools": formatTools(loaded.meta{"tools"}),
+          "sessionId": cancelId,
+          "cancelId": cancelId,
+          "stream": true,
+          "emitTokens": false,
+          "purpose": "compaction",
+          "maxTokens": cap
+        }
+        if provider.len > 0: chatArgs["provider"] = %provider
+        if model.len > 0: chatArgs["model"] = %model
+        if i > 0: chatArgs["reasoning_effort"] = %"low"
+        reply = auxiliaryChat(c, chatArgs, args{"sessionId"}.getStr(""),
+          cancelId, args{"budget"}{"timeoutMs"}.getInt(90_000))
+        inc llmCalls
+        if reply{"finish_reason"}.getStr("") != "length": break
       if reply{"finish_reason"}.getStr("") == "length":
         return decline(args, "summary-output-truncated")
       let calls = reply{"tool_calls"}
@@ -389,7 +411,7 @@ proc main() =
         "snapshotDigest": snapshot{"digest"}.getStr(""),
         "cutBefore": cut{"cutBefore"}, "covered": cut{"covered"},
         "checkpoint": checkpoint,
-        "provenance": {"model": reply{"model"}.getStr(""), "llmCalls": 1}
+        "provenance": {"model": reply{"model"}.getStr(""), "llmCalls": llmCalls}
       })
 
   comp.run()
