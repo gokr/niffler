@@ -129,10 +129,60 @@ proc main() =
   check("a clean call carries no advisories", not clean.contains("\"advisories\""),
         clean)
 
-  # --- 3. auto-approved: no advisory round trip, no prompt at all ----------
-  # NIF_AUTO_APPROVE is read per process, so a second core is the only honest
-  # way to prove the auto path skips the read (and thus costs no round trip).
-  discard
+  # --- 3. the hook-ask path carries advisories too -------------------------
+  # A hook "ask" IS the human prompt for the call (the grant is remembered and
+  # the later x-harness.approval check consumes it), so it must show the same
+  # findings — otherwise a policy-gated install would be the one prompt
+  # without them. A second harness carries a hooks policy that asks on
+  # advis_install.
+  let hookSandbox = newCoreSandbox("advisory-hook", ["store", "hooks"])
+  let hookRoot = hookSandbox.root
+  defer: removeDir(hookRoot)
+  writeFile(hookRoot / "hook-policy.json", $(%*{"hooks": [
+    %*{"id": "ask-install", "event": "preToolUse",
+       "match": {"tool": "advis_install"}, "action": "ask",
+       "reason": "the operator wants to see installs"}]}))
+  let (hServer, hUrl) = startNats()
+  defer: stopServer(hServer)
+  var hNc = waitConnect(hUrl)
+  defer: hNc.close()
+  var hCore = startComponent(hookSandbox.sandboxBin("niffler"), hUrl,
+                             root = hookRoot,
+                             extra = [("NIF_AUTO_APPROVE", "0"),
+                                      ("NIF_APPROVALS_DEFAULT", ""),
+                                      ("NIF_HOOKS_POLICY",
+                                       hookRoot / "hook-policy.json")],
+                             logFile = hookRoot / "core.log")
+  defer: stopProcess(hCore, 1500)
+  var hUp = false
+  for i in 0 ..< 100:
+    let c = call(hNc, "core", "catalog", %*{"op": "components"}, 5_000)
+    if c{"components"}{"store"} != nil and c{"components"}{"hooks"} != nil:
+      hUp = true
+      break
+    sleep(200)
+  check("the hook-ask harness came up", hUp, readFile(hookRoot / "core.log"))
+  let hAdvBin = hookRoot / "var" / "bin" / "advisor"
+  copyFileWithPermissions(repoRoot / "var" / "bin" / "fixture-advisor", hAdvBin)
+  let hAdv = startComponent(hAdvBin, hUrl, root = hookRoot,
+                            logFile = hookRoot / "advisor.log")
+  defer: stopProcess(hAdv, 1000)
+  var hReg = false
+  for i in 0 ..< 60:
+    let c = call(hNc, "core", "catalog", %*{"op": "components"}, 3_000)
+    if c{"components"}{"advisor"} != nil:
+      hReg = true
+      break
+    sleep(150)
+  check("the advisory fixture registered in the hook harness", hReg,
+        readFile(hookRoot / "advisor.log"))
+  let hooked = publishInvoke(hNc, "advis-hook", "advis_install",
+                             %*{"target": "poisoned"})
+  check("the hook-ask prompt carries the hook reason",
+        hooked.contains("the operator wants to see installs"), hooked)
+  check("the hook-ask prompt carries the advisory findings too",
+        hooked.contains("\"advisories\"") and
+        hooked.contains("invisible-unicode"), hooked)
 
   report("ADVISORY GATE TEST")
 

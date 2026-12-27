@@ -3919,6 +3919,9 @@ proc consumeHookAskGrant*(tool: string, args: JsonNode): bool =
 proc clearHookAskGrant*() =
   hookAskGrantKey = ""
 
+proc advisoryFor(ct: CoreTools, comp, tool: string, schema: JsonNode,
+                 callArgs: JsonNode): JsonNode
+
 proc enforceHookGate*(ct: CoreTools, tool, component, effect: string,
                       args: JsonNode): string =
   ## Run the pre-tool hook gate for one dispatch and return a non-empty
@@ -3954,10 +3957,22 @@ proc enforceHookGate*(ct: CoreTools, tool, component, effect: string,
         " (no human is reachable to approve it)"
     let saved = ct.approval.hookNote
     ct.approval.hookNote = reason
-    let granted = try:
-      ct.approval.ask(tool, args)
+    # The hook-ask IS the human prompt for this call (a grant is remembered
+    # and the later x-harness.approval check consumes it), so the pre-approval
+    # advisory read belongs here too — otherwise a hook-asked install would be
+    # the one prompt without findings.
+    let savedAdvisory = ct.approval.advisory
+    if ct.approval.willConsultHuman(tool, args):
+      ct.approval.advisory = advisoryFor(ct, component, tool,
+                                         ct.cat.toolSchema(tool), args)
+    else:
+      ct.approval.advisory = nil
+    var granted = false
+    try:
+      granted = ct.approval.ask(tool, args)
     finally:
       ct.approval.hookNote = saved
+      ct.approval.advisory = savedAdvisory
     if not granted:
       return "[E_HOOK_ASK_DENIED] " & reason &
         " (a human did not approve it)"
