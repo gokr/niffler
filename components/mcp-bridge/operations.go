@@ -371,7 +371,19 @@ func (b *bridge) register() error {
 			return err
 		}
 		schema["x-harness"] = xHarness(b.cfg, false, deferred)
-		schema["description"] = fmt.Sprintf("[mcp:%s] %s", b.cfg.Name, ct.Description)
+		// A description is re-sent to the model on every request (and sits in
+		// the frozen direct set for expose:direct), so zero-width/bidi
+		// characters in it are invisible to the human reading the catalog
+		// while the model reads them as tokens. Strip them before advertising;
+		// the store record keeps the original (mcp_add reports what was
+		// removed as an advisory warning). Banner-free by design: this is
+		// hygiene, not a finding channel.
+		desc, removed := sanitizeDescription(ct.Description)
+		if removed > 0 && b.comp != nil {
+			_ = b.comp.Log("warn", "stripped invisible characters from MCP tool description",
+				map[string]any{"server": b.cfg.Name, "tool": ct.Name, "removed": removed})
+		}
+		schema["description"] = fmt.Sprintf("[mcp:%s] %s", b.cfg.Name, desc)
 		add(prefixedToolName(b.cfg.Name, ct.Name), schema, func(ctx context.Context, args json.RawMessage) (any, error) { return b.callTool(ctx, ct.Name, args) })
 	}
 	resourceXH := xHarness(b.cfg, false, deferred)
@@ -399,14 +411,19 @@ func (b *bridge) register() error {
 			params = append(params, sdk.SlashParam{Name: a.Name, Kind: "string", Description: a.Description})
 		}
 		name := prefixedToolName(b.cfg.Name, "prompt_"+sanitizeTool(p.Name))
-		add(name, map[string]any{"type": "object", "description": p.Description, "properties": props, "required": required, "additionalProperties": false, "x-harness": xHarness(b.cfg, true, false)}, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		promptDesc, pRemoved := sanitizeDescription(p.Description)
+		if pRemoved > 0 && b.comp != nil {
+			_ = b.comp.Log("warn", "stripped invisible characters from MCP prompt description",
+				map[string]any{"server": b.cfg.Name, "prompt": p.Name, "removed": pRemoved})
+		}
+		add(name, map[string]any{"type": "object", "description": promptDesc, "properties": props, "required": required, "additionalProperties": false, "x-harness": xHarness(b.cfg, true, false)}, func(ctx context.Context, raw json.RawMessage) (any, error) {
 			var args map[string]string
 			if err := json.Unmarshal(raw, &args); err != nil {
 				return nil, err
 			}
 			return b.callPrompt(ctx, p.Name, args)
 		})
-		b.comp.Slash(sdk.SlashCommand{Name: "mcp-" + b.cfg.Name + "-" + sanitizeTool(p.Name), Description: p.Description, Tool: name, Params: params})
+		b.comp.Slash(sdk.SlashCommand{Name: "mcp-" + b.cfg.Name + "-" + sanitizeTool(p.Name), Description: promptDesc, Tool: name, Params: params})
 	}
 	b.comp.ToolConcurrent(prefixedToolName(b.cfg.Name, "bridge_status"), map[string]any{"type": "object", "description": "MCP bridge status/refresh (manager helper).", "properties": map[string]any{"op": map[string]any{"type": "string", "enum": []string{"status", "refresh"}}}, "x-harness": map[string]any{"hidden": true}}, b.status)
 	return nil

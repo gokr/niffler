@@ -780,6 +780,8 @@ see [The `.env` file](#the-env-file)) and inherit core's environment. `NIF_BIN_D
 | `NIF_HOOKS_TIMEOUT_MS` | per-hook timeout, clamped to 100–60000 ms; a timeout kills the hook and logs exit 124 | `10000` |
 | `NIF_MCP_REGISTRY_URL` | base URL of the external-MCP server catalog (air-gapped/proxied setups) | `registry.modelcontextprotocol.io` |
 | `NIF_MCP_PROBE_TIMEOUT_MS` | **superseded by the `mcp.limits` domain** (`probeTimeoutMs`; the stored value wins and is passed to the bridge explicitly, since the bridge is a separate process). Timeout for one real-connect probe in `mcp_add`/`mcp_edit` (the bridge's own `--probe` mode reads it too, so a hand-run probe honours it): when set (positive) it wins over both the 30 s default and the server's own `timeoutMs` | `30000` |
+| `NIF_MCP_NPM_REGISTRY` | base URL for the mcp component's advisory npm package lookup (`npx` specs; default `https://registry.npmjs.org`); a test or proxy registry points here | unset |
+| `NIF_MCP_PYPI_REGISTRY` | the same for PyPI (`uvx` specs; default `https://pypi.org`, which answers `/pypi/<name>/json`) | unset |
 | `NIF_READ_OUTLINE_LINES` | whole-read line threshold above which read returns a language-server symbol outline instead of the raw window; `0` disables the outline | `1000` |
 | `NIF_REPOMAP_AUTOAPPEND` | Workspace-open repo-map auto-append is on by default, still subject to the census/content admission gates (`docs/research/REPOMAP-GATES.md`). `0` opts out; `1` explicitly opts in. The `repo_map` onDemand tool is unaffected | `1` |
 | `NIF_REPOMAP_MIN_CENSUS` | census-file floor for the append: a workspace with fewer covered source files is never mapped (docs/research/REPOMAP-GATES.md). The gates are append-only — `repo_map` is never gated, a small map is a fine answer to an explicit question | `50` |
@@ -2257,6 +2259,24 @@ wins by name, so a checkout is unaffected by the fallback.
 | `skill_install {repo, skill?, global?}` | clone a git repo, copy the chosen SKILL.md tree into `~/.agents/skills` (default) or `<conversation workspace>/.agents/skills` |
 | `skill_remove {name}` | delete a skill from a Niffler-managed directory only |
 
+**Advisory content inspection** (`sdk/niffler/skillcheck.nim`). A skill body
+is machine-written text, so `skill_load`, `skill_resource` and `skill_install`
+run a bounded linear scan over it and report what they saw as a `warnings`
+array (`{kind, detail, line}`) plus one leading line in the result's `text`
+projection — which is both the first thing the model reads and the head a
+client's tool card shows. Four classes: `invisible-unicode` (zero-width, bidi
+overrides, tag characters, variation selectors, stray C0 controls — the stego
+channel), `shell-bootstrap` (a fetched payload piped into `sh`/`bash`/`python`
+etc., or `eval $(curl …)`), `credential-path` (`~/.ssh`, `~/.aws`, …) and
+`hook-config` (mentions of `.claude/settings.json`/`.cursorrules`, which
+Niffler never reads). **Nothing is blocked and `ok` stays true**: the scan is
+pattern evidence, not a verdict — a legitimate installer's SKILL.md documents
+`curl | bash`, so the finding names the line and leaves the judgement to the
+reader. Clean text carries no `warnings` field at all. `skill_install` also
+reports the `commit` it cloned (the depth-1 clone used to leave no record of
+what was installed). `skill_list` and `skill_audit` carry the same `warnings`
+array per entry when there is something to say.
+
 - `skill_search` is a read-only HTTP call to `https://skills.sh/api/search`
   (unauthenticated); it is not gated on approval. It returns at most 20
   hits per call, and `owner` narrows the same query — it is not a separate
@@ -3437,6 +3457,29 @@ only re-lists an already-approved server.
 
 A server's own tools appear in the catalog only once its bridge has spawned —
 right after `mcp_add`, or on boot from the restored component record.
+
+**Advisory checks on `mcp_add`/`mcp_edit`** never refuse and never change the
+stored config: findings ride the result's `warnings` array and a leading line
+of its `text`. Two sources: the probed contract's tool and prompt
+descriptions (`invisible-unicode`, `shell-bootstrap`, `credential-path`,
+`hook-config` — the same vocabulary and the same `sdk/niffler/skillcheck.nim`
+rules the skills component uses), and an advisory registry lookup for an
+`npx`/`uvx` package spec (`package-not-found` for a 404, `package-new` under
+`packageMinAgeDays`, `package-stub` for a payload under 1 KiB, and
+`package-install-scripts` when the npm version declares
+`preinstall`/`install`/`postinstall` — the postinstall-stealer shape). The
+lookup runs once per spec BEFORE the probe (which is what downloads the
+package) with a short timeout and is silent on any failure. When the probe
+itself fails (a nonexistent package), the advisory line is prepended to the
+`error` text, since that is the only text the caller sees. The bridge
+additionally strips invisible characters from every advertised tool and prompt
+description (one `warn` log line naming what it removed) so the catalog a
+human reads and the tokens the model reads cannot disagree; the stored record
+keeps the original. Both rules have config in the `mcp.packages` domain
+(`packageCheck`, `packageMinAgeDays`, `packageCheckTimeoutMs`), and the
+lookup is skipped for non-`npx`/`uvx` commands (a local script is not a
+registry package) and can be pointed at a test registry with
+`NIF_MCP_NPM_REGISTRY` / `NIF_MCP_PYPI_REGISTRY`.
 
 Adding an MCP server therefore asks for approval twice by design: once for
 the `mcp_add` itself, once for the `core.spawn` it triggers — the human gate

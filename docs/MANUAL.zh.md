@@ -983,6 +983,8 @@ models.dev 无法发现嵌入模型：它的 `modalities.output` 即使对 `text
 | `skill_install {repo, skill?, global?}` | 克隆一个 git 仓库，把选定的 SKILL.md 树复制到 `~/.agents/skills`（默认）或 `<conversation workspace>/.agents/skills` |
 | `skill_remove {name}` | 仅从 Niffler 管理的目录中删除一个技能 |
 
+**内容检查（建议性）**（`sdk/niffler/skillcheck.nim`）。技能正文是机器编写的文本，因此 `skill_load`、`skill_resource` 和 `skill_install` 会对它做一次有界线性扫描，并把发现报告为 `warnings` 数组（`{kind, detail, line}`），外加结果 `text` 投影开头的单独一行——这既是模型最先读到的东西，也是客户端工具卡片显示的开头。四类发现：`invisible-unicode`（零宽、双向覆盖、标签字符、变体选择符、游离 C0 控制符——隐写通道）、`shell-bootstrap`（把抓取到的载荷通过管道送入 `sh`/`bash`/`python` 等，或 `eval $(curl …)`）、`credential-path`（`~/.ssh`、`~/.aws` 等）和 `hook-config`（提及 `.claude/settings.json`/`.cursorrules`，Niffler 从不读取它们）。**不会阻止任何东西，`ok` 保持 true**：扫描只是模式证据，不是判决——合法安装器的 SKILL.md 会记录 `curl | bash`，所以发现会指出行号，把判断留给读者。干净文本完全没有 `warnings` 字段。`skill_install` 还会报告它克隆的 `commit`（深度 1 克隆此前没有留下安装了什么的记录）。`skill_list` 和 `skill_audit` 在有条目可说时也按条目携带相同的 `warnings` 数组。
+
 - `skill_search` 是对 `https://skills.sh/api/search` 的只读 HTTP 调用（未认证）；它不受审批门控。每次调用最多返回 20 条命中，`owner` 缩小同一查询的范围——它不是单独的命名空间。安装流程是：搜索 → `skill_install {repo, skill}` → 审批对话框 → 完成。
 
 - 其他 agent 目录中的技能须显式复制到工作区 `.agents/skills` 或用户
@@ -1429,6 +1431,8 @@ bridge announces mcp_<server>_<tool> schemas  ──►  catalog ──► disco
 服务器的自身工具只有在桥接生成后才会出现在目录中——就在 `mcp_add` 之后，或在启动时从恢复的组件记录中出现。
 
 因此，添加 MCP 服务器按设计需要两次审批：一次针对
+**`mcp_add`/`mcp_edit` 上的建议性检查**从不拒绝，也从不改变已存储的配置：发现会携带在结果的 `warnings` 数组以及其 `text` 的开头一行中。两个来源：被探测契约的工具和提示描述（`invisible-unicode`、`shell-bootstrap`、`credential-path`、`hook-config`——与 skills 组件相同的词汇和相同的 `sdk/niffler/skillcheck.nim` 规则），以及针对 `npx`/`uvx` 包规格的建议性注册表查询（404 时为 `package-not-found`，低于 `packageMinAgeDays` 时为 `package-new`，载荷不足 1 KiB 时为 `package-stub`，npm 版本声明了 `preinstall`/`install`/`postinstall` 时为 `package-install-scripts`——即 postinstall 窃取器的形态）。查询在探测之前对每个规格运行一次（探测才会下载包），超时很短，任何失败都静默。当探测本身失败（包不存在）时，建议行会被前置到 `error` 文本，因为那是调用方唯一能看到的文本。桥还会在发布每个工具和提示描述之前剥离不可见字符（并记录一行 `warn` 指明移除了什么），这样人类读的目录和模型读的 token 不会不一致；存储记录保留原文。这两条规则在 `mcp.packages` 域中有配置（`packageCheck`、`packageMinAgeDays`、`packageCheckTimeoutMs`），非 `npx`/`uvx` 命令跳过查询（本地脚本不是注册表包），可用 `NIF_MCP_NPM_REGISTRY` / `NIF_MCP_PYPI_REGISTRY` 指向测试注册表。
+
 `mcp_add` 本身，一次针对它触发的 `core.spawn`——这是对改变 harness 形态的人工门控（docs/ARCHITECTURE.md）。`mcp_edit` 同样需要两次（编辑，然后重新生成），`mcp_remove` 也需要两次（移除，然后 `core.remove`）。
 
 ### Prompts, resources, registry

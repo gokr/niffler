@@ -55,8 +55,22 @@ proc main() =
         request.add(buf[i])
       if "\r\n\r\n" in request or "\n\n" in request:
         break
-    let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " &
-               $body.len & "\r\nConnection: close\r\n\r\n" & body
+    # Path routing (the manager's package check and mcp_search share this
+    # base URL): the MCP registry API answers the canned body, one healthy npm
+    # packument proves the quiet case, everything else is a 404 (which is the
+    # slopsquat signal: a package that does not exist).
+    var resp: string
+    if "/v0/servers" in request:
+      resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " &
+             $body.len & "\r\nConnection: close\r\n\r\n" & body
+    elif "/npm-good" in request:
+      let good = "{\"dist-tags\":{\"latest\":\"1.0.0\"}," &
+                 "\"time\":{\"created\":\"2019-01-01T00:00:00.000Z\"}," &
+                 "\"versions\":{\"1.0.0\":{\"dist\":{\"unpackedSize\":500000}}}}"
+      resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " &
+             $good.len & "\r\nConnection: close\r\n\r\n" & good
+    else:
+      resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     try:
       client.send(resp)
     except CatchableError:

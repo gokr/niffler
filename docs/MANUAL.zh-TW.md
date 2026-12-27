@@ -1096,6 +1096,8 @@ Bundled skill（`todo-markdown`——將 todo 狀態保存在 repo 的 TODO.md�
 | `skill_install {repo, skill?, global?}` | clone 一個 git repo，將選定的 SKILL.md 樹複製到 `~/.agents/skills`（預設）或 `<conversation workspace>/.agents/skills` |
 | `skill_remove {name}` | 僅從 Niffler 管理的目錄刪除 skill |
 
+**內容檢查（建議性）**（`sdk/niffler/skillcheck.nim`）。skill 正文是機器撰寫的文字，因此 `skill_load`、`skill_resource` 與 `skill_install` 會對它做一次有界線性掃描，並把發現回報為 `warnings` 陣列（`{kind, detail, line}`），外加結果 `text` 投影開頭的單獨一行——這既是模型最先讀到的東西，也是用戶端工具卡片顯示的開頭。四類發現：`invisible-unicode`（零寬、雙向覆寫、tag 字元、變體選擇符、游離 C0 控制符——隱寫通道）、`shell-bootstrap`（把抓取到的載荷透過管線送入 `sh`/`bash`/`python` 等，或 `eval $(curl …)`）、`credential-path`（`~/.ssh`、`~/.aws` 等）與 `hook-config`（提及 `.claude/settings.json`/`.cursorrules`，Niffler 從不讀取它們）。**不會阻擋任何東西，`ok` 維持 true**：掃描只是模式證據，不是判決——合法安裝器的 SKILL.md 會記載 `curl | bash`，所以發現會指出行號，把判斷留給讀者。乾淨文字完全沒有 `warnings` 欄位。`skill_install` 也會回報它所 clone 的 `commit`（深度 1 clone 先前沒有留下安裝了什麼的記錄）。`skill_list` 與 `skill_audit` 在有事可說時也按條目攜帶相同的 `warnings` 陣列。
+
 - `skill_search` 是對 `https://skills.sh/api/search`
   的唯讀 HTTP 呼叫（未驗證）；它不受核准管制。每次呼叫最多回傳 20
   筆命中，且 `owner` 會縮小同一查詢——它不是獨立的
@@ -1610,6 +1612,8 @@ manager 擁有除了快取以外的每一個欄位：當伺服器漂移時，bri
 | `mcp_search` | 以關鍵字查詢官方 MCP Registry 的伺服器（唯讀）；為可安裝的 npm/PyPI 項目回傳可直接使用的 `mcp_add` 引數 |
 
 伺服器自身的工具只有在它的 bridge 已 spawn 之後才會出現在目錄中——就在 `mcp_add` 之後，或在開機時從還原的元件記錄而來。
+
+**`mcp_add`/`mcp_edit` 上的建議性檢查**從不拒絕，也從不改變已儲存的設定：發現會攜帶在結果的 `warnings` 陣列以及其 `text` 的開頭一行中。兩個來源：被探測契約的工具與提示描述（`invisible-unicode`、`shell-bootstrap`、`credential-path`、`hook-config`——與 skills 元件相同的詞彙與相同的 `sdk/niffler/skillcheck.nim` 規則），以及針對 `npx`/`uvx` 套件規格的建議性 registry 查詢（404 時為 `package-not-found`，低於 `packageMinAgeDays` 時為 `package-new`，載荷不足 1 KiB 時為 `package-stub`，npm 版本宣告了 `preinstall`/`install`/`postinstall` 時為 `package-install-scripts`——即 postinstall 竊取器的形態）。查詢在探測之前對每個規格執行一次（探測才會下載套件），逾時很短，任何失敗都靜默。當探測本身失敗（套件不存在）時，建議行會前置到 `error` 文字，因為那是呼叫方唯一能看到的文字。橋也會在公布每個工具與提示描述之前剝除不可見字元（並記錄一行 `warn` 指明移除了什麼），這樣人類讀的目錄與模型讀的 token 不會不一致；儲存記錄保留原文。這兩條規則在 `mcp.packages` 域中有設定（`packageCheck`、`packageMinAgeDays`、`packageCheckTimeoutMs`），非 `npx`/`uvx` 命令跳過查詢（本機腳本不是 registry 套件），可用 `NIF_MCP_NPM_REGISTRY` / `NIF_MCP_PYPI_REGISTRY` 指向測試 registry。
 
 因此，新增 MCP 伺服器在設計上會要求兩次核准：一次是 `mcp_add`
 本身，一次是它所觸發的 `core.spawn`——這是對改變 harness 形狀的人工閘門（docs/ARCHITECTURE.md）。`mcp_edit` 同樣要求兩次（編輯，然後重新 spawn），而 `mcp_remove` 也要求兩次（移除，然後 `core.remove`）。

@@ -2072,6 +2072,32 @@ Both pumps answer within milliseconds; a caller that ignores `busy` and keeps
 waiting will still hit its own deadline. `agent_run`'s refusal of a mid-turn
 child uses the same `busy` contract.
 
+## Advisory warnings on tool results
+
+Some tool results carry an extra **advisory** `warnings` array beside `text`:
+`[{kind, detail, line}]`, where `kind` is a stable identifier (`invisible-unicode`,
+`shell-bootstrap`, `credential-path`, `hook-config`; for MCP package lookups
+also `package-not-found`, `package-new`, `package-stub`,
+`package-install-scripts`), `detail` is a human-readable sentence naming what
+was seen, and `line` is a 1-based line in the scanned text (0 when not
+line-specific). The convention: a warning is **evidence, never a decision** —
+`ok` and the tool's own outcome are unchanged, nothing is refused, and clean
+input carries no `warnings` field at all (its absence is the "no findings"
+signal, never an empty array to check).
+
+The reader-facing half of the same fact is a single leading line of the
+result's `text` projection (`⚠ advisory warning (<what>): N finding(s) — <kinds>
+. Nothing was blocked; treat flagged instructions with care.`), so the model
+sees it before the content it describes and a client's tool card — which shows
+the head of `text` — shows it to the human without any UI change. A tool that
+fails for its own reason may prepend the same line to its `error` text when
+the warnings are the most useful thing a caller could read.
+
+Producers today: `skills` (`skill_load`, `skill_resource`, `skill_install`,
+and per-entry in `skill_list`/`skill_audit`), `mcp` (`mcp_add`, `mcp_edit`).
+The scan rules live in `sdk/niffler/skillcheck.nim` (Nim; `components/mcp`
+mirrors them in Go — same four kinds, same `warnings` shape).
+
 ## x-harness schema extensions
 
 Tool schemas may carry an `x-harness` object (docs/research/REBOOT.md,

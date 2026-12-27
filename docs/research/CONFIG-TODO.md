@@ -191,6 +191,12 @@ pass. Repository status is not a claim that installed binaries were updated.
     owner's record and its own env lookup would silently win, so it now takes
     `--probe-timeout-ms`, with the caller's resolved value beating the bridge's
     env. A unit test pins that precedence (and fails if env wins).
+- [x] MCP package advisory checks (`mcp.packages`): `packageCheck`,
+  `packageMinAgeDays`, `packageCheckTimeoutMs`. Own values record
+  (`mcp-packages-settings`), so its revision is independent of `mcp.limits` —
+  both domains share the `mcp` owner and its `mcp_config` tool, which routes
+  by the request's `domain`. `NIF_MCP_NPM_REGISTRY`/`NIF_MCP_PYPI_REGISTRY`
+  stay env by category (egress, and the test seam).
 - [x] Background process limits (`processes.limits`): `spoolCap`, `pollChunk`,
   with `NIF_PROCESSES_*` retained as the migration path and bench seam. The test
   proves a STORED value changes what a poll actually returns (1024 bytes instead

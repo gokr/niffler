@@ -270,7 +270,10 @@ in the manual and active plan.
 - **Supply-chain policies for packages** — pinned refs, min-release-age, an
   npm lifecycle-script stance (pairs with *Component package template* below;
   [PI_FEATURE_SCAN.md](PI_FEATURE_SCAN.md) §4,
-  [MAKI-STEAL.md](MAKI-STEAL.md) "Smaller items").
+  [MAKI-STEAL.md](MAKI-STEAL.md) "Smaller items"). The two shipped-surface
+  slices (advisory content inspection of SKILL.md / MCP tool descriptions,
+  and an existence/age/stub/install-script lookup for `npx`/`uvx` MCP
+  packages) are scoped in [AGENT-SUPPLY-CHAIN.md](AGENT-SUPPLY-CHAIN.md).
 - **Generated docs with a CI drift check** for the plugin/SDK API
   ([MAKI-STEAL.md](MAKI-STEAL.md) "Smaller items").
 - **Slash-command scope cascade** — `/project:` `/user:` scoping; the skill
