@@ -577,7 +577,7 @@ TEST_BINS := $(patsubst tests/%.nim,var/bin/test_%,$(TEST_NIM))
 # them per sandbox started a dozen concurrent `nim c` runs per pooled gate and
 # those died under load without any compiler output (issue #108, deterministic
 # in CI). Not part of `build` — they are fixtures, not shipped components.
-FIXTURE_BINS := var/bin/fixture-skills-baked var/bin/fixture-fleet-fault-store var/bin/ctxtest var/bin/ctxsink var/bin/fixture-mock-llm var/bin/fixture-compaction var/bin/fixture-mcp-server var/bin/fixture-slow-lsp var/bin/fixture-image-tool var/bin/fixture-embed-source var/bin/fixture-component-death var/bin/fixture-sdk-pump
+FIXTURE_BINS := var/bin/fixture-skills-baked var/bin/fixture-fleet-fault-store var/bin/ctxtest var/bin/ctxsink var/bin/fixture-mock-llm var/bin/fixture-compaction var/bin/fixture-mcp-server var/bin/fixture-slow-lsp var/bin/fixture-image-tool var/bin/fixture-embed-source var/bin/fixture-component-death var/bin/fixture-sdk-pump var/bin/fixture-advisor
 
 var/bin/fixture-embed-source: tests/fixtures/embed_source.nim $(SDK_NIM) $(NIM_CONF) | var/bin
 	$(BUILD_WRAP) nim c --hints:off $(NIMFLAGS) --path:sdk -o:$@ tests/fixtures/embed_source.nim
@@ -626,6 +626,11 @@ var/bin/fixture-image-tool: tests/fixtures/image_tool.nim $(SDK_NIM) $(NIM_CONF)
 # calls tick() must serve a queued call; one inside withExclusive must not.
 var/bin/fixture-sdk-pump: tests/fixtures/sdk_pump.nim $(SDK_NIM) $(NIM_CONF) | var/bin
 	$(BUILD_WRAP) nim c --hints:off $(NIMFLAGS) --path:sdk -o:$@ tests/fixtures/sdk_pump.nim
+
+# A gated tool + the hidden advisory tool the dispatch gate asks before the
+# human answers (x-harness.advisory, t_advisory_gate).
+var/bin/fixture-advisor: tests/fixtures/advisory_tool.nim $(SDK_NIM) $(NIM_CONF) | var/bin
+	$(BUILD_WRAP) nim c --hints:off $(NIMFLAGS) --path:sdk -o:$@ tests/fixtures/advisory_tool.nim
 
 var/bin/test_%: tests/%.nim tests/helpers.nim $(SDK_NIM) $(CORE_NIM) $(NIM_CONF) | var/bin
 	$(BUILD_WRAP) nim c --hints:off $(NIMFLAGS) --path:sdk -o:$@ tests/$*.nim

@@ -3966,6 +3966,43 @@ proc enforceHookGate*(ct: CoreTools, tool, component, effect: string,
     discard
   ""
 
+const advisoryTimeoutMsDefault = 3000
+  ## Bound on the pre-approval advisory read (NIF_ADVISORY_TIMEOUT_MS, clamped
+  ## 200..10000). It rides the dispatch wait like the hook gate: a slow
+  ## advisory tool costs a human a bounded pause, never a stalled turn.
+
+proc advisoryTimeoutMs*(): int =
+  var v = advisoryTimeoutMsDefault
+  try:
+    v = parseInt(getEnv("NIF_ADVISORY_TIMEOUT_MS", $advisoryTimeoutMsDefault))
+  except CatchableError:
+    discard
+  clamp(v, 200, 10_000)
+
+proc advisoryFor(ct: CoreTools, comp, tool: string, schema: JsonNode,
+                 callArgs: JsonNode): JsonNode =
+  ## The pre-approval advisory read (x-harness.advisory): the component's own
+  ## hidden advisory tool answers, for THIS call's arguments, with
+  ## {findings: [{kind, detail, line}]}. Best-effort by design — a missing
+  ## tool, an unreachable component, a timeout or a malformed reply is
+  ## silence (no advisory), never a refusal: an advisory cannot veto a call,
+  ## it can only inform the human who is about to approve it.
+  if schema == nil: return nil
+  let advisoryTool = schema{"x-harness"}{"advisory"}.getStr("")
+  if advisoryTool.len == 0: return nil
+  if ct.cat.toolSchema(advisoryTool) == nil: return nil
+  try:
+    let reply = dispatchSubjectCall(ct, "svc." & comp & ".call",
+                                    advisoryTool,
+                                    %*{"tool": tool, "args": callArgs},
+                                    advisoryTimeoutMs(), caller = "core")
+    if reply != nil and reply{"findings"} != nil and
+        reply{"findings"}.kind == JArray and reply{"findings"}.len > 0:
+      return reply{"findings"}
+  except CatchableError:
+    discard
+  nil
+
 proc dispatchToolCall*(ct: CoreTools, tool: string, args: JsonNode,
                        defaultTimeoutMs: int = 120000,
                        deadlineMs: int = 0): JsonNode =
@@ -4057,7 +4094,24 @@ proc dispatchToolCall*(ct: CoreTools, tool: string, args: JsonNode,
       if approvalDeniedThisTurn(gateSession, tool):
         raise newException(ValueError, "approval denied for tool '" & tool &
           "' (already denied in this turn — ask the human, or continue without it)")
-      if ct.approval == nil or not ct.approval.ask(tool, callArgs):
+      # Pre-approval advisories (x-harness.advisory): when a human is about
+      # to be asked, ask the component's own advisory tool what it found
+      # about THIS call and ride the findings on the request. The gate is
+      # unchanged — the findings inform the human, they do not decide.
+      var savedAdvisory: JsonNode = nil
+      if ct.approval != nil:
+        savedAdvisory = ct.approval.advisory
+        if ct.approval.willConsultHuman(tool, callArgs):
+          ct.approval.advisory = advisoryFor(ct, comp, tool, schema, callArgs)
+        else:
+          ct.approval.advisory = nil
+      var granted = false
+      try:
+        granted = ct.approval != nil and ct.approval.ask(tool, callArgs)
+      finally:
+        if ct.approval != nil:
+          ct.approval.advisory = savedAdvisory
+      if not granted:
         noteApprovalDenial(gateSession, tool)
         raise newException(ValueError, "approval denied for tool '" & tool & "'")
       if hasDeadline and getMonoTime() >= deadline:

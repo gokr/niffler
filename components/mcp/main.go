@@ -197,7 +197,8 @@ func main() {
 			"enabled":     map[string]any{"type": "boolean", "description": "Spawn the bridge now (default true); false stores the config without connecting"},
 		},
 		"required":  []string{"name"},
-		"x-harness": map[string]any{"onDemand": true, "approval": "always", "writes": map[string]any{"none": true}},
+		"x-harness": map[string]any{"onDemand": true, "approval": "always", "writes": map[string]any{"none": true},
+			"advisory": "mcp_advisories"},
 	}, m.add)
 
 	comp.Tool("mcp_edit", map[string]any{
@@ -222,7 +223,8 @@ func main() {
 			"enabled":     map[string]any{"type": "boolean", "description": "false disables and removes the bridge; true respawns it"},
 		},
 		"required":  []string{"name"},
-		"x-harness": map[string]any{"onDemand": true, "approval": "always", "writes": map[string]any{"none": true}},
+		"x-harness": map[string]any{"onDemand": true, "approval": "always", "writes": map[string]any{"none": true},
+			"advisory": "mcp_advisories"},
 	}, m.edit)
 
 	comp.Tool("mcp_remove", map[string]any{
@@ -259,6 +261,27 @@ func main() {
 		"required":  []string{"query"},
 		"x-harness": map[string]any{"onDemand": true, "effect": "read"},
 	}, m.search)
+
+	// Pre-approval advisory findings for a gated mcp_add/mcp_edit call: the
+	// dispatch gate asks this BEFORE the human answers, so the approval prompt
+	// carries what the advisory read found about the call rather than only
+	// the transcript afterwards. For mcp_add the only thing knowable before
+	// the probe is the package lookup (a nonexistent or brand-new npx/uvx
+	// spec); the probed descriptions are reported on the result, where they
+	// belong (they cannot exist before the server answers). Best-effort: a
+	// failed lookup returns no findings and never refuses.
+	comp.Tool("mcp_advisories", map[string]any{
+		"type": "object",
+		"description": "Harness machinery: the pre-approval advisory findings for a gated MCP " +
+			"call. Core asks this before the human gate and rides the findings on the " +
+			"approval request; it can never grant or refuse.",
+		"properties": map[string]any{
+			"tool": map[string]any{"type": "string", "description": "The gated tool about to run"},
+			"args": map[string]any{"type": "object", "description": "The resolved call arguments"},
+		},
+		"required": []string{"tool"},
+		"x-harness": map[string]any{"hidden": true, "effect": "read", "replay": "safe", "timeoutMs": 15000},
+	}, m.advisories)
 
 	// Owner side of the configuration surface: config forwards validated,
 	// approval-gated changes here, and this writes its OWN record.
@@ -299,6 +322,28 @@ func main() {
 		fmt.Fprintf(os.Stderr, "mcp: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// advisories answers the dispatch gate's pre-approval advisory read.
+func (m *manager) advisories(_ *sdk.Component, raw json.RawMessage) (any, error) {
+	var req struct {
+		Tool string          `json:"tool"`
+		Args json.RawMessage `json:"args"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, err
+	}
+	var findings []checkFinding
+	if req.Tool == "mcp_add" || req.Tool == "mcp_edit" {
+		var cfg serverConfig
+		if json.Unmarshal(req.Args, &cfg) == nil {
+			findings = m.checkPackages(&cfg)
+		}
+	}
+	if findings == nil {
+		findings = []checkFinding{}
+	}
+	return map[string]any{"ok": true, "findings": findings}, nil
 }
 
 // ---------------------------------------------------------------- listing

@@ -1714,6 +1714,23 @@ broadcast immediately. The gate verdict is published on
 `ev.approval.resolved` so other clients dismiss stale modals. Timeout →
 denied. No human reachable → deny. `NIF_AUTO_APPROVE=1` bypasses.
 
+Two optional context fields ride the request so a human can see WHY they are
+being asked and WHAT was found about the call — both are context for the
+decision and change nothing about it:
+
+- `hookReason`: the reason of a pre-tool hook whose verdict was `ask` (see
+  [Hook preflight](#hook-preflight-hooks_preflight)).
+- `advisories`: `[{kind, detail, line}]` — the tool's own pre-approval
+  advisory findings, fetched from the `x-harness.advisory` tool the call's
+  schema names, immediately before the request is published. Absent when
+  there is nothing to report.
+
+A client that renders neither still falls back to its generic
+tool + arguments prompt; a client that renders them (niffler-tui's modal
+shows a capped `! advisory: <kind> — <detail>` block above the arguments)
+puts the finding in front of the verdict instead of only in the transcript
+afterwards. The tty prompt prints the same lines.
+
 ## Hook preflight (`hooks_preflight`)
 
 The dispatch gate's policy oracle (issue #146), registered by the `hooks`
@@ -2267,6 +2284,21 @@ keys:
   `ToolConcurrent`; a Nim component may own native workers even though the
   default SDK pump remains serial. The NATS queue group on
   `svc.<component>.call` distributes one call per process subscriber.
+
+- `advisory`: the name of a **hidden tool on the same component** core asks
+  for pre-approval findings about a gated call. When a tool carrying this key
+  is about to reach the human approval gate, core calls the named tool over
+  `svc.<component>.call` with `{tool, args}` and rides the reply's
+  `findings: [{kind, detail, line}]` on the approval request as `advisories`
+  (see [Approvals](#approvals)). It is the same vocabulary and the same
+  mechanism as the result-side `warnings` of [Advisory warnings on tool
+  results](#advisory-warnings-on-tool-results), moved to the only moment it
+  can still change a decision. Best-effort in every direction: an absent tool,
+  an unreachable component, a timeout (`NIF_ADVISORY_TIMEOUT_MS`, default
+  3000, clamped 200..10000) or a malformed reply is **silence** — the gate
+  asks the human with no `advisories` key. It is never consulted for a call
+  that will not reach a human (auto-approved, task policy, `NIF_AUTO_APPROVE`),
+  and it can neither grant nor refuse: the verdict is still the human's.
 
 ## Self tests (`selftest`) and `/doctor`
 

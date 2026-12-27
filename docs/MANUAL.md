@@ -778,6 +778,7 @@ see [The `.env` file](#the-env-file)) and inherit core's environment. `NIF_BIN_D
 | `NIF_HOOKS_EVENTS` | comma-separated bus subjects the hooks component watches, with NATS wildcards (`*` one token, a trailing `>` the rest). Read at boot — a config change is `core.kill` + `core.spawn` | `ev.session.*.turn` |
 | `NIF_HOOKS_<SUBJECT>` | the shell command run for one watched subject (dots and wildcards become `_`, with `*.` and `>.` collapsing: `ev.session.*.turn` → `NIF_HOOKS_EV_SESSION_TURN`, `ev.log.>` → `NIF_HOOKS_EV_LOG__`); event payload piped to stdin as JSON | unset |
 | `NIF_HOOKS_TIMEOUT_MS` | per-hook timeout, clamped to 100–60000 ms; a timeout kills the hook and logs exit 124 | `10000` |
+| `NIF_ADVISORY_TIMEOUT_MS` | bound on the pre-approval advisory read (`x-harness.advisory`, `core/dispatch.nim`): a gated call asks the component's hidden advisory tool for findings about THIS call before the human prompt; absent tool, timeout or malformed reply is silence, never a refusal. Clamped 200..10000 | `3000` |
 | `NIF_MCP_REGISTRY_URL` | base URL of the external-MCP server catalog (air-gapped/proxied setups) | `registry.modelcontextprotocol.io` |
 | `NIF_MCP_PROBE_TIMEOUT_MS` | **superseded by the `mcp.limits` domain** (`probeTimeoutMs`; the stored value wins and is passed to the bridge explicitly, since the bridge is a separate process). Timeout for one real-connect probe in `mcp_add`/`mcp_edit` (the bridge's own `--probe` mode reads it too, so a hand-run probe honours it): when set (positive) it wins over both the 30 s default and the server's own `timeoutMs` | `30000` |
 | `NIF_MCP_NPM_REGISTRY` | base URL for the mcp component's advisory npm package lookup (`npx` specs; default `https://registry.npmjs.org`); a test or proxy registry points here | unset |
@@ -2264,7 +2265,10 @@ is machine-written text, so `skill_load`, `skill_resource` and `skill_install`
 run a bounded linear scan over it and report what they saw as a `warnings`
 array (`{kind, detail, line}`) plus one leading line in the result's `text`
 projection — which is both the first thing the model reads and the head a
-client's tool card shows. Four classes: `invisible-unicode` (zero-width, bidi
+client's tool card shows. `skill_install` additionally reports the findings
+**before** the approval gate through `x-harness.advisory` (`skill_advisories`,
+computed from a throwaway clone), so the human sees them in the approval
+prompt itself — see "Pre-approval advisories" above. Four classes: `invisible-unicode` (zero-width, bidi
 overrides, tag characters, variation selectors, stray C0 controls — the stego
 channel), `shell-bootstrap` (a fetched payload piped into `sh`/`bash`/`python`
 etc., or `eval $(curl …)`), `credential-path` (`~/.ssh`, `~/.aws`, …) and
@@ -2652,6 +2656,33 @@ without `strict` warns and allows (the warning is on the audit event, not in
 the prompt). The whole preflight runs inside a bounded budget —
 `NIF_HOOKS_GATE_TIMEOUT_MS` (default 2000, clamped 200..10000) — so a hanging
 hook cannot extend a turn beyond it.
+
+### Pre-approval advisories (`x-harness.advisory`)
+
+The advisory content read (skills/MCP, see "Advisory content inspection"
+above) is most useful at the moment a human decides, which is the approval
+prompt — a warning shown only in the transcript arrives after the verdict it
+was meant to inform. A gated tool therefore names a hidden advisory tool on
+its own component (`x-harness.advisory: "skill_advisories"` /
+`"mcp_advisories"`); when core is about to put that call to a human it asks
+the tool (once, bounded by `NIF_ADVISORY_TIMEOUT_MS`, default 3000) and rides
+the reply's findings on the approval request as `advisories: [{kind, detail,
+line}]`. The prompt then shows them **before** the arguments — niffler-tui's
+modal renders a capped `! advisory: <kind> — <detail>` block (5 rows, with the
+overflow named) styled in the theme's warning accent, and the tty prompt
+prints the same lines. The hook `ask` reason rides the same mechanism as
+`hookReason`, so a human sees both.
+
+Three properties, stated rather than implied: the read is **best-effort**
+(absent tool, unreachable component, timeout or malformed reply is silence,
+never a refusal); it is **skipped** when the call will not reach a human
+(auto-approved conversation, task policy, `NIF_AUTO_APPROVE`), so it costs
+nothing on the unattended path; and it is **context only** — it can never
+grant or refuse, the verdict is still the human's. For `skill_install` the
+findings are computed from a throwaway clone of the repo about to be
+installed; for `mcp_add`/`mcp_edit` only the package lookup can exist before
+the probe (the probed descriptions are reported on the result, where the
+server has answered).
 
 **Matching.** `tool` and `command` are globs (`*`, `?`); `paths` matches any
 declared write path; `args` matches named string argument fields; `effect`
@@ -3479,7 +3510,10 @@ keeps the original. Both rules have config in the `mcp.packages` domain
 (`packageCheck`, `packageMinAgeDays`, `packageCheckTimeoutMs`), and the
 lookup is skipped for non-`npx`/`uvx` commands (a local script is not a
 registry package) and can be pointed at a test registry with
-`NIF_MCP_NPM_REGISTRY` / `NIF_MCP_PYPI_REGISTRY`.
+`NIF_MCP_NPM_REGISTRY` / `NIF_MCP_PYPI_REGISTRY`. The package findings are
+also produced **before** the approval gate (`x-harness.advisory` →
+`mcp_advisories`), so a nonexistent or brand-new npx/uvx spec is visible in
+the approval prompt rather than only after the probe.
 
 Adding an MCP server therefore asks for approval twice by design: once for
 the `mcp_add` itself, once for the `core.spawn` it triggers — the human gate

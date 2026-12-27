@@ -47,6 +47,15 @@ type
       ## dispatch gate around the call and cleared after: the approval
       ## transport is the same, so a hook ask does not get a second prompt
       ## mechanism (issue #146).
+    advisory*: JsonNode
+      ## Optional pre-approval advisories for the call on the gate: a JSON
+      ## array of {kind, detail, line} that the tool's component produced for
+      ## THIS call (x-harness.advisory: the name of a hidden tool on the same
+      ## component). Set around the call by the dispatch gate exactly like
+      ## hookNote, so the human sees what was found BEFORE they approve
+      ## instead of only in the transcript afterwards — the point is the
+      ## decision, and a warning that arrives after it changes nothing.
+      ## Advisory only: it rides the request, it can never grant or refuse.
     taskPolicy*: JsonNode
       ## The conversation's effective unattended task policy (docs/FLEET.md
       ## §5), set around a turn exactly like approvalMode. Task-scoped auto
@@ -185,10 +194,23 @@ proc describeApproval(tool: string, args: JsonNode, manifest: JsonNode): string 
   if head.len > 120: head = head[0 ..< 120] & "…"
   result.add("\n  code begins: " & head)
 
-proc askTty(tool: string, args: JsonNode): bool =
+proc advisoryLines(advisory: JsonNode): seq[string] =
+  ## One printable line per advisory finding ({kind, detail, line}).
+  if advisory == nil or advisory.kind != JArray: return
+  for item in advisory:
+    if item == nil or item.kind != JObject: continue
+    let kind = item{"kind"}.getStr("")
+    let detail = item{"detail"}.getStr("")
+    if kind.len == 0 and detail.len == 0: continue
+    result.add("  ! advisory: " & kind & (if detail.len > 0: " — " & detail else: ""))
+
+proc askTty(a: Approval, tool: string, args: JsonNode): bool =
   echo ""
   echo "[approval] this tool call needs your ok:"
   echo "  " & describeApproval(tool, args, approvalManifest(args))
+  if a.hookNote.len > 0:
+    echo "  ! hook: " & a.hookNote
+  for line in advisoryLines(a.advisory): echo line
   stdout.write("Approve? [y/N] ")
   stdout.flushFile()
   try:
@@ -307,6 +329,13 @@ proc askUi*(a: Approval, tool: string, args: JsonNode): bool =
     # A hook asked for a human too; its reason rides the same request so the
     # client can show WHY the gate fired, not just the tool and its arguments.
     payload["hookReason"] = %a.hookNote
+  if a.advisory != nil and a.advisory.kind == JArray and a.advisory.len > 0:
+    # Pre-approval advisory findings from the tool's own component (the
+    # x-harness.advisory read): the human sees them BEFORE the verdict, in
+    # the same request — a warning shown only in the transcript arrives after
+    # the decision it was meant to inform. Never a verdict: the client shows
+    # them, the gate is unchanged.
+    payload["advisories"] = a.advisory
   askHuman(a, payload, a.timeoutMs)
 
 proc askContinue*(a: Approval, dimension, detail: string): bool =
@@ -332,6 +361,22 @@ proc defaultApprovalMode*(): string =
   ## consulted first in ask() and therefore makes /approvals ask a no-op.
   let mode = getEnv("NIF_APPROVALS_DEFAULT", "").strip().toLowerAscii()
   if mode == "auto": "auto" else: ""
+
+proc willConsultHuman*(a: Approval, tool: string, args: JsonNode): bool =
+  ## Whether `ask` will actually put this call in front of a human. The same
+  ## conditions `ask` short-circuits on, checked BEFORE the pre-approval
+  ## advisory read so an auto-approved call pays no advisory round trip (and
+  ## nobody is told about a finding they will never be asked about).
+  if a == nil: return false
+  if getEnv("NIF_AUTO_APPROVE") == "1": return false
+  if a.taskPolicy != nil: return false
+  if a.approvalMode == "auto": return false
+  if a.session.len == 0 and a.approvalMode.len == 0 and
+      defaultApprovalMode() == "auto": return false
+  if a.checkAuto != nil and a.session.len > 0 and
+      a.checkAuto(a.session, autoKey(tool, args)):
+    return false
+  true
 
 proc ask*(a: Approval, tool: string, args: JsonNode): bool =
   ## Returns true when the call may proceed.
@@ -389,5 +434,5 @@ proc ask*(a: Approval, tool: string, args: JsonNode): bool =
   # tty fallback never applies to session turns — runners always have
   # tty = false and route through askUi.
   if a.cat.clientCount() == 0 and a.tty:
-    return askTty(tool, args)
+    return askTty(a, tool, args)
   return askUi(a, tool, args)

@@ -1613,6 +1613,9 @@ manager 擁有除了快取以外的每一個欄位：當伺服器漂移時，bri
 
 伺服器自身的工具只有在它的 bridge 已 spawn 之後才會出現在目錄中——就在 `mcp_add` 之後，或在開機時從還原的元件記錄而來。
 
+
+**核准前的建議性發現（`x-harness.advisory`）。** 上述建議性內容檢查在人類做決定的那一刻最有價值，而那一刻就是核准提示。因此受閘門管制的工具會在自己的元件上指定一個隱藏的建議工具（`x-harness.advisory: "skill_advisories"` / `"mcp_advisories"`）；當 core 即將把該呼叫交給人類時，它會詢問該工具一次（受 `NIF_ADVISORY_TIMEOUT_MS` 約束，預設 3000），並把發現作為 `advisories: [{kind, detail, line}]` 攜帶在核准請求上。niffler-tui 的對話框會在引數**之前**渲染一個截斷的 `! advisory: <kind> — <detail>` 區塊（5 列，溢出會被指明），tty 提示列印同樣的行。該讀取是盡力而為的（工具缺失、元件不可達、逾時或回覆格式錯誤都是沉默，絕不是拒絕）；當呼叫不會到達人類時（自動核准、任務策略、`NIF_AUTO_APPROVE`）會被跳過；它只是上下文——絕不能授權或拒絕。
+
 **`mcp_add`/`mcp_edit` 上的建議性檢查**從不拒絕，也從不改變已儲存的設定：發現會攜帶在結果的 `warnings` 陣列以及其 `text` 的開頭一行中。兩個來源：被探測契約的工具與提示描述（`invisible-unicode`、`shell-bootstrap`、`credential-path`、`hook-config`——與 skills 元件相同的詞彙與相同的 `sdk/niffler/skillcheck.nim` 規則），以及針對 `npx`/`uvx` 套件規格的建議性 registry 查詢（404 時為 `package-not-found`，低於 `packageMinAgeDays` 時為 `package-new`，載荷不足 1 KiB 時為 `package-stub`，npm 版本宣告了 `preinstall`/`install`/`postinstall` 時為 `package-install-scripts`——即 postinstall 竊取器的形態）。查詢在探測之前對每個規格執行一次（探測才會下載套件），逾時很短，任何失敗都靜默。當探測本身失敗（套件不存在）時，建議行會前置到 `error` 文字，因為那是呼叫方唯一能看到的文字。橋也會在公布每個工具與提示描述之前剝除不可見字元（並記錄一行 `warn` 指明移除了什麼），這樣人類讀的目錄與模型讀的 token 不會不一致；儲存記錄保留原文。這兩條規則在 `mcp.packages` 域中有設定（`packageCheck`、`packageMinAgeDays`、`packageCheckTimeoutMs`），非 `npx`/`uvx` 命令跳過查詢（本機腳本不是 registry 套件），可用 `NIF_MCP_NPM_REGISTRY` / `NIF_MCP_PYPI_REGISTRY` 指向測試 registry。
 
 因此，新增 MCP 伺服器在設計上會要求兩次核准：一次是 `mcp_add`

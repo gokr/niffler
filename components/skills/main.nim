@@ -706,9 +706,62 @@ proc skillCandidates(repoDir: string): seq[Skill] =
         result.add(s.get)
   result.sort(proc(a, b: Skill): int = cmp(a.name, b.name))
 
+# Pre-approval advisory (x-harness.advisory): the dispatch gate asks this
+# hidden tool WHAT the install would bring in, BEFORE the human answers, and
+# rides the findings on the approval request. It is best-effort by design —
+# the same advisory read skill_install itself reports, computed from a clone
+# that is thrown away. Never a refusal: an advisory cannot veto.
+proc advisorySkillInstall(repo: string, skill: string): seq[CheckFinding] =
+  if repo.strip().len == 0: return
+  var cleanRepo: string
+  try:
+    cleanRepo = normalizeRepo(repo)
+  except ValueError:
+    return
+  let tmp = rootVarDir("skills-advisory") / (repoSlug(cleanRepo) & "-" & $getCurrentProcessId())
+  if dirExists(tmp): removeDir(tmp)
+  createDir(tmp.parentDir())
+  let url = if cleanRepo.startsWith("file://"): cleanRepo
+            else: "https://github.com/" & cleanRepo & ".git"
+  let (ccode, _) = runCmd("git clone --depth 1 " & url & " " & tmp, 2500)
+  defer:
+    if dirExists(tmp): removeDir(tmp)
+  if ccode != 0: return
+  let candidates = skillCandidates(tmp)
+  var chosen: Option[Skill]
+  if skill.len > 0:
+    for c in candidates:
+      if c.name == skill or c.rootDir.extractFilename == skill:
+        chosen = some(c)
+        break
+  elif candidates.len == 1:
+    chosen = some(candidates[0])
+  if chosen.isNone: return
+  result = inspectText(chosen.get.content)
+
+discard comp.tool("skill_advisories",
+  toolSchema(%*{
+    "tool": {"type": "string", "description": "The gated tool about to run"},
+    "args": {"type": "object", "description": "The resolved call arguments"}},
+    @["tool"],
+    "Harness machinery: the pre-approval advisory findings for a gated skills " &
+    "call. Core asks this before the human gate and rides the findings on the " &
+    "approval request; it can never grant or refuse."),
+  proc(c: Component, raw: JsonNode): JsonNode =
+    let tool = raw{"tool"}.getStr("")
+    let args = if raw{"args"} != nil and raw{"args"}.kind == JObject:
+                 raw{"args"} else: newJObject()
+    var findings: seq[CheckFinding]
+    if tool == "skill_install":
+      findings = advisorySkillInstall(args{"repo"}.getStr(""),
+                                      args{"skill"}.getStr(""))
+    %*{"ok": true, "findings": findingsJson(findings)},
+  %*{"hidden": true, "effect": "read", "replay": "safe", "timeoutMs": 15000})
+
 comp.tool(%*{"approval": "always",
              "timeoutMs": 600000,
-             "onDemand": true}):
+             "onDemand": true,
+             "advisory": "skill_advisories"}):
   proc skill_install(repo: string, skill: string = "",
                      global: bool = true): JsonNode =
     ## Install a skill from a git repo: clones the repo, finds its

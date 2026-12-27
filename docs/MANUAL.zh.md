@@ -1431,6 +1431,9 @@ bridge announces mcp_<server>_<tool> schemas  ──►  catalog ──► disco
 服务器的自身工具只有在桥接生成后才会出现在目录中——就在 `mcp_add` 之后，或在启动时从恢复的组件记录中出现。
 
 因此，添加 MCP 服务器按设计需要两次审批：一次针对
+
+**批准前的建议性发现（`x-harness.advisory`）。** 上述建议性内容检查在人类做决定的那一刻最有价值，而那一刻就是批准提示。因此受门控的工具会在自己的组件上指定一个隐藏的建议工具（`x-harness.advisory: "skill_advisories"` / `"mcp_advisories"`）；当 core 即将把该调用交给人类时，它会询问该工具一次（受 `NIF_ADVISORY_TIMEOUT_MS` 约束，默认 3000），并把发现作为 `advisories: [{kind, detail, line}]` 携带在批准请求上。niffler-tui 的模态框会在参数**之前**渲染一个截断的 `! advisory: <kind> — <detail>` 块（5 行，溢出会被指明），tty 提示打印同样的行。该读取是尽力而为的（工具缺失、组件不可达、超时或回复格式错误都是沉默，绝不是拒绝）；当调用不会到达人类时（自动批准、任务策略、`NIF_AUTO_APPROVE`）会被跳过；它只是上下文——绝不能授权或拒绝。
+
 **`mcp_add`/`mcp_edit` 上的建议性检查**从不拒绝，也从不改变已存储的配置：发现会携带在结果的 `warnings` 数组以及其 `text` 的开头一行中。两个来源：被探测契约的工具和提示描述（`invisible-unicode`、`shell-bootstrap`、`credential-path`、`hook-config`——与 skills 组件相同的词汇和相同的 `sdk/niffler/skillcheck.nim` 规则），以及针对 `npx`/`uvx` 包规格的建议性注册表查询（404 时为 `package-not-found`，低于 `packageMinAgeDays` 时为 `package-new`，载荷不足 1 KiB 时为 `package-stub`，npm 版本声明了 `preinstall`/`install`/`postinstall` 时为 `package-install-scripts`——即 postinstall 窃取器的形态）。查询在探测之前对每个规格运行一次（探测才会下载包），超时很短，任何失败都静默。当探测本身失败（包不存在）时，建议行会被前置到 `error` 文本，因为那是调用方唯一能看到的文本。桥还会在发布每个工具和提示描述之前剥离不可见字符（并记录一行 `warn` 指明移除了什么），这样人类读的目录和模型读的 token 不会不一致；存储记录保留原文。这两条规则在 `mcp.packages` 域中有配置（`packageCheck`、`packageMinAgeDays`、`packageCheckTimeoutMs`），非 `npx`/`uvx` 命令跳过查询（本地脚本不是注册表包），可用 `NIF_MCP_NPM_REGISTRY` / `NIF_MCP_PYPI_REGISTRY` 指向测试注册表。
 
 `mcp_add` 本身，一次针对它触发的 `core.spawn`——这是对改变 harness 形态的人工门控（docs/ARCHITECTURE.md）。`mcp_edit` 同样需要两次（编辑，然后重新生成），`mcp_remove` 也需要两次（移除，然后 `core.remove`）。
