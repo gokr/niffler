@@ -8,6 +8,47 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Advisory checks on skills and MCP installs.** A poisoned `SKILL.md` or a
+  slopsquatted MCP package now produces informational findings, never a
+  refusal: `ok` and the tool's outcome stay unchanged, and clean input carries
+  no `warnings` field. `skill_load`, `skill_resource` and `skill_install`
+  report a `warnings` array (`{kind, detail, line}`) and lead the result's
+  `text` projection with a summary line for four classes —
+  `invisible-unicode` (zero-width, bidi overrides, tag characters, variation
+  selectors, stray C0 controls), `shell-bootstrap` (fetched payload piped into
+  `sh`/`bash`/`python`, `eval $(curl …)`), `credential-path` (`~/.ssh`,
+  `~/.aws`, …) and `hook-config` (`.claude/settings.json`, `.cursorrules`).
+  `skill_list` and `skill_audit` carry the same warnings per entry, and
+  `skill_install` now records the cloned `commit` SHA. `mcp_add`/`mcp_edit`
+  inspect the probed contract's tool and prompt descriptions with the same
+  vocabulary and, for an `npx`/`uvx` spec, look the package up in its registry
+  before the probe (`package-not-found`, `package-new` under
+  `packageMinAgeDays`, `package-stub`, `package-install-scripts`), silent on
+  any failure; a failed probe prepends the advisory line to `error`. The
+  lookup is configured in the new `mcp.packages` domain (`packageCheck`,
+  `packageMinAgeDays`, `packageCheckTimeoutMs`) and points at test/proxy
+  registries via `NIF_MCP_NPM_REGISTRY` / `NIF_MCP_PYPI_REGISTRY`. The
+  MCP bridge also strips invisible characters from every advertised tool and
+  prompt description so the catalog a human reads and the tokens the model
+  reads cannot disagree. Wire format, manuals and localized manuals document
+  the convention.
+
+- **Pre-approval advisories (`x-harness.advisory`).** Findings from the
+  advisory read used to arrive in the transcript only after the approval
+  verdict they were meant to inform. A gated tool can now name a hidden
+  advisory tool on its own component (`x-harness.advisory`); before putting
+  the call to a human, core asks it over `svc.<comp>.call` with `{tool, args}`,
+  bounded by `NIF_ADVISORY_TIMEOUT_MS` (default 3000, clamped 200..10000), and
+  rides the reply's `findings` on the approval request as `advisories:
+  [{kind, detail, line}]`. `skill_install` (`skill_advisories`) and
+  `mcp_add`/`mcp_edit` (`mcp_advisories`) are wired; the tty prompt prints
+  `! hook:` and `! advisory:` lines, and the client renders a capped advisory
+  block. Absent tool, timeout or malformed reply is silence, never a refusal;
+  the read is skipped when the call will not reach a human (auto-approved
+  conversation, task policy, `NIF_AUTO_APPROVE`). A hook `ask` prompt uses the
+  same path, so the hook reason and the advisory findings both appear on the
+  request.
+
 - **`session_branch` — rewind a conversation to a completed turn** (issue #67).
   From a source conversation and a turn boundary, create a NEW root
   conversation whose history is the replay-valid prefix up to that turn: a
@@ -168,6 +209,20 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   while working. `docs/MANUAL.md` and `AGENTS.md` document the rules.
 
 ### Fixed
+
+- **Context-overflow recovery no longer strands the turn after one retry.**
+  The recovery path in `core/conversation.nim` was a single shot: an estimator
+  that under-counts the provider tokenizer could clamp the reply budget, retry
+  an essentially identical prompt, and end terminal with history still in
+  hand. A logical request now gets two attempts: a repeat refusal with no
+  provider count raises the calibration offset by the measured under-count so
+  every rung and the clamp price the candidate in a fitting scale, and the
+  reply-budget clamp keeps a margin below the ceiling (`window/128 + 512`)
+  instead of landing exactly on it; a third refusal is terminal, never a loop.
+  In `components/compaction/main.nim`, `summary-output-truncated` now retries
+  once with a doubled output cap (bounded by the runner total-output budget)
+  and low reasoning effort before declining, instead of sending a
+  reasoning-heavy truncated summary straight to lossy trim.
 
 - **Cross-session head-of-line blocking in Nim components.** One process
   serves a component's `svc.<name>.call` queue group on a single thread, so a
