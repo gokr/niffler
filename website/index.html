@@ -283,7 +283,12 @@
             words; after a trim or compaction it is re-stated verbatim, so a
             summary cites the goal instead of paraphrasing it. A trim or
             compaction also queues one bounded memory review, so the model can
-            save what was just learned — and saving nothing is a normal answer.</p>
+            save what was just learned — and saving nothing is a normal answer.
+            A provider overflow refusal re-calibrates the token estimate to the
+            measured under-count and retries with a reply-budget margin below
+            the ceiling — bounded, never a loop; a truncated compaction summary
+            is retried once with a doubled output cap and lower reasoning
+            effort.</p>
         </article>
         <article>
           <h3 data-i18n="f.conv.h">One conversation = one process</h3>
@@ -322,7 +327,11 @@
           <p data-i18n-html="ed.mcp.p">Register any MCP server once (stdio, http or sse): a supervised
             bridge process per server announces its tools and prompts as
             <em>ordinary catalog tools</em> — same discovery, same approval
-            gate, same call path.</p>
+            gate, same call path. Adding or editing one inspects the probed tool
+            and prompt descriptions (invisible unicode, shell bootstraps,
+            credential paths, hook config) and looks up <code>npx</code>/<code>uvx</code>
+            packages (not found, new, stub, install scripts) — warnings only,
+            shown before the approval prompt.</p>
         </article>
         <article>
           <h3 data-i18n="ed.lsp.h">LSP for your language</h3>
@@ -358,7 +367,7 @@
       <div class="feat-group">
         <p class="feat-label" data-i18n-html="ed.lab3">Trust &amp; safety</p>
         <ul class="features">
-          <li><strong data-i18n="ed.approvals.h">Approvals everywhere</strong><span data-i18n="ed.approvals.p">any gated caller, sub-agents included — routed to the human driving the turn; denied when none is reachable, with an opt-in per-conversation default for unattended instances</span></li>
+          <li><strong data-i18n="ed.approvals.h">Approvals everywhere</strong><span data-i18n="ed.approvals.p">any gated caller, sub-agents included — routed to the human driving the turn; denied when none is reachable, with an opt-in per-conversation default for unattended instances; skill and MCP advisory findings ride the approval request ahead of the arguments — best-effort, context only, skipped when no human is consulted, and hook-ask prompts carry them too</span></li>
           <li><strong data-i18n="ed.hookpolicy.h">Pre-tool policy hooks</strong><span data-i18n="ed.hookpolicy.p">a declarative preToolUse policy can deny, ask or allow a call before it runs — folded deny over ask over allow in core's dispatch gate, ahead of human approval; a deny returns a policy error, an ask reuses the approval channel, strict hooks fail closed, and a hook can never grant (opt-in via NIF_HOOKS_POLICY)</span></li>
           <li><strong data-i18n="ed.limits.h">Sub-agent limits</strong><span data-i18n="ed.limits.p">hard budgets that cannot be talked around; soft round/token/time/cost limits negotiate over the approval channel</span></li>
           <li><strong data-i18n="ed.writes.h">Concurrent-write conflicts</strong><span data-i18n="ed.writes.p">overlapping writes refuse and name the holder; cancellation releases a confirmed-stopped writer's claim, leases bound crash recovery, and disjoint paths stay parallel — coordination, not filesystem fencing</span></li>
@@ -372,7 +381,7 @@
       <div class="feat-group">
         <p class="feat-label" data-i18n-html="ed.lab4">Ecosystem &amp; extension</p>
         <ul class="features">
-          <li><strong data-i18n="ed.skills.h">Agent Skills</strong><span data-i18n="ed.skills.p">SKILL.md skills: list, search, install and audit — interop with the wider skills ecosystem; a conversation remembers what it already loaded, so byte-identical repeats cost no second copy</span></li>
+          <li><strong data-i18n="ed.skills.h">Agent Skills</strong><span data-i18n="ed.skills.p">SKILL.md skills: list, search, install and audit — interop with the wider skills ecosystem; a conversation remembers what it already loaded, so byte-identical repeats cost no second copy; loading, reading or installing scans the skill text for invisible unicode, shell bootstraps, credential paths and hook config, reporting warnings without ever blocking — and install records the cloned commit</span></li>
           <li><strong data-i18n="ed.plugins.h">Plugins</strong><span data-i18n="ed.plugins.p">GitHub packages cloned and built from source, approval-gated, manifest v1 or v2 recipes</span></li>
           <li><strong data-i18n="ed.sdks.h">Three SDKs</strong><span data-i18n="ed.sdks.p">Nim, Go and TypeScript around one tiny portable codec — or no SDK at all, a shell script speaks the wire</span></li>
           <li><strong data-i18n="ed.profiles.h">Tool profiles</strong><span data-i18n="ed.profiles.p">named toolset selectors resolved once per conversation, or sticky tools promoted on demand</span></li>
