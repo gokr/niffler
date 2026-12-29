@@ -15,8 +15,8 @@ The three deliverables landed:
 3. **Recall** (§5): replaced content keeps a durable link back to the original
    record, and the model is told it can retrieve it.
 
-The runner also classifies provider context overflow and performs one bounded,
-receipt-backed recovery attempt; a second overflow is terminal. Tests and the
+The runner also classifies provider context overflow and performs up to two
+bounded, receipt-backed recovery attempts; a third overflow is terminal. Tests and the
 manual define the shipped behavior where this historical design text is less
 specific.
 

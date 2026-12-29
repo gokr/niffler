@@ -38,8 +38,8 @@ Two commonly assumed candidates got demoted:
 Pi has a distinct error class for "prompt too long" and retries after
 compacting. Niffler now has the corresponding bounded path: the Go LLM
 adapter normalizes provider overflow responses to `context-overflow`, and the
-runner performs one receipt-backed recovery attempt (compaction, then the
-fallback pressure ladder). A second overflow is terminal, so a provider cannot
+runner performs up to two receipt-backed recovery attempts (compaction, then the
+fallback pressure ladder). A third overflow is terminal, so a provider cannot
 create an unbounded retry loop. Durable trim watermarks and provider-scale
 accounting also make restart and admission behavior truthful.
 

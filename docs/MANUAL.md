@@ -749,7 +749,7 @@ see [The `.env` file](#the-env-file)) and inherit core's environment. `NIF_BIN_D
 | `NIF_CTX_RESERVE` | output tokens held back by context admission; defaults to the model's resolved catalog output cap, `16384` when unknown; `0` disables the reserve | catalog output cap |
 | `NIF_COMPACTION_TOOL` | contract-v1 candidate tool selected by the runner; empty disables summarization but not prune/trim/error admission | `compaction_propose` |
 | `NIF_COMPACTION_TIMEOUT_MS` | whole candidate-call deadline, clamped to 5000–600000 ms; the runner passes it as the dispatch bound (`budget.timeoutMs`) and the candidate tool's own `x-harness.timeoutMs` is the same 600000 ceiling, so a configuration up to the clamp is what the runner actually waits for (a value above the clamp still only extends the component's auxiliary-call deadline — the runner gives up first and the snapshot waits for the 600 s sweep) | `90000` |
-| `NIF_COMPACTION_MAX_LLM_CALLS` | auxiliary summarization call budget granted to one attempt, clamped to 1–16; a candidate reporting more calls than granted is rejected as invalid, and the granted count scales the request's `maxTotalInputTokens`/`maxTotalOutputTokens`. The shipped `compaction` component always makes exactly one auxiliary call and reports `llmCalls: 1` — the budget is for a summarizer that iterates | `4` |
+| `NIF_COMPACTION_MAX_LLM_CALLS` | auxiliary summarization call budget granted to one attempt, clamped to 1–16; a candidate reporting more calls than granted is rejected as invalid, and the granted count scales the request's `maxTotalInputTokens`/`maxTotalOutputTokens`. The shipped `compaction` component makes one auxiliary call, plus one retry with a doubled output cap and `reasoning_effort: "low"` when the summary is cut off at the cap, and reports the actual `llmCalls` count — the budget is for a summarizer that iterates | `4` |
 | `NIF_COMPACTION_MAX_SUMMARY_TOKENS` | per-call checkpoint output cap, clamped to 128–32768 and floored at 128 by the shipped component | `4096` |
 | `NIF_OBSERVE_RING` | messages retained in observe's global ring; accepted range 1–10000, outside it the component exits non-zero | `2000` |
 | `NIF_OBSERVE_RING_BYTES` | approximate wire bytes retained in the global ring; accepted range 65536–104857600 | `16777216` |
@@ -1257,7 +1257,10 @@ switch. The reply reports `compacted: true` with `beforeTokens`, `afterTokens`
 and `generation`, or `compacted: false` with the precise decline/failure
 reason (for example `no permitted cut exists yet`, `input-budget-exceeded`,
 `summary-output-truncated`, an invalid candidate detail, or an unavailable
-compactor). A decline never silently falls back to lossy trim.
+compactor). A summary cut off at the output cap is retried once with a
+doubled cap (bounded by the runner's total-output budget) and low reasoning
+effort before the attempt declines `summary-output-truncated`. A decline
+never silently falls back to lossy trim.
 
 The distinction that matters: these limits are *yours*, so they negotiate;
 the job-scoped budgets (`maxRounds`/`maxCalls`/`maxTokens`, which the `agent`
@@ -1922,10 +1925,16 @@ separate replaceable component — [COMPACTION.md](COMPACTION.md)):
   can then be read back as a `canonical`
   ref. Defaults: 2000 lines, 50 matches, 20 hits; the tool is on demand and
   read-effect, and it is `runner`-exempt so subagents can always reach it.
-- A provider-reported `context-overflow` gets exactly one receipt-backed
-  recovery attempt. The same prune → compactor → trim order is re-measured;
-  a second overflow is terminal, never an unbounded retry loop. When
-  capacity is unknown and the refusal carries no parseable window, the
+- A provider-reported `context-overflow` gets up to two receipt-backed
+  recovery attempts per logical request. The same prune → compactor → trim
+  order is re-measured; a third overflow is terminal, never an unbounded
+  retry loop. The first attempt adopts the window and prompt count a refusal
+  names and clamps the reply budget with a margin below the ceiling
+  (`window/128 + 512`). A repeat refusal that carries no provider count
+  proves the local estimate under-counts: the second attempt raises the
+  calibration offset by that under-count and re-measures every rung in the
+  provider's scale instead of resending a near-identical prompt. When
+  capacity is unknown and the refusal carries no parseable window, each
   attempt reduces blind (lossless prune, then trim to the newest request)
   and the retry only goes out if the candidate actually shrank — an
   irreducible candidate ends terminal instead of resending what was
@@ -2671,7 +2680,10 @@ line}]`. The prompt then shows them **before** the arguments — niffler-tui's
 modal renders a capped `! advisory: <kind> — <detail>` block (5 rows, with the
 overflow named) styled in the theme's warning accent, and the tty prompt
 prints the same lines. The hook `ask` reason rides the same mechanism as
-`hookReason`, so a human sees both.
+`hookReason`, so a human sees both. A hook `ask` (a hook verdict that routes
+the call into that same approval transport) is itself the human prompt for
+the call, so it carries the advisory findings too alongside `hookReason` —
+a policy-gated install shows the same findings as an ordinary approval.
 
 Three properties, stated rather than implied: the read is **best-effort**
 (absent tool, unreachable component, timeout or malformed reply is silence,
