@@ -99,6 +99,7 @@ func main() {
 		ToolConcurrent("instance_list", instanceSchema(false), instanceListHandler(db)).
 		Tool("instance_register", instanceSchema(true), instanceRegisterHandler(db)).
 		Tool("put", putSchema(), putHandler(db, boundOwner)).
+		Tool("put_many", putManySchema(), putManyHandler(db, boundOwner)).
 		ToolConcurrent("get", getSchema(), getHandler(db, boundOwner)).
 		ToolConcurrent("list", listSchema(), listHandler(db, boundOwner)).
 		ToolConcurrent("search", searchSchema(), searchHandler(db, boundOwner)).
@@ -466,6 +467,148 @@ func putHandler(db *sql.DB, owner ...string) sdk.ToolHandler {
 			return nil, fmt.Errorf("put: %w", err)
 		}
 		return sdk.OK(map[string]any{"rev": cur + 1}), nil
+	}
+}
+
+// ---------------------------------------------------------------------------
+// put_many
+
+func putManySchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"kind": map[string]any{"type": "string",
+				"description": "Document kind shared by every entry"},
+			"docs": map[string]any{"type": "array",
+				"description": "Documents to write in ONE transaction, in order",
+				"items": map[string]any{"type": "object", "properties": map[string]any{
+					"id":        map[string]any{"type": "string"},
+					"value":     map[string]any{"type": "object"},
+					"expectRev": map[string]any{"type": "integer", "description": "0 (default) upsert, >0 compare-and-set, -1 create-only"},
+				}, "required": []string{"id", "value"}}},
+		},
+		"required": []string{"kind", "docs"},
+		"description": "Write many documents of one kind in a single transaction (all or nothing). " +
+			"Each entry is {id, value, expectRev?} with put's semantics; the reply is " +
+			"{ok, written, revs: [{id, rev}]}. One call instead of N: a fork copying a " +
+			"3355-message transcript used to pay 3355 round trips (~90 s, which outran a " +
+			"client's 10 s control budget). Engine-internal (hidden): core and components " +
+			"use it for bulk copies; a session cannot corrupt harness-managed kinds.",
+		// Same declaration as put: documents, not filesystem paths.
+		"x-harness": map[string]any{"hidden": true, "writes": map[string]any{"none": true}},
+	}
+}
+
+// Exported fields with json tags: json.Unmarshal only fills exported ones
+// (unexported fields made every entry decode as empty: "doc 0 needs an id").
+type putManyEntry struct {
+	ID        string          `json:"id"`
+	Value     json.RawMessage `json:"value"`
+	ExpectRev int64           `json:"expectRev"`
+}
+
+func putManyHandler(db *sql.DB, owner ...string) sdk.ToolHandler {
+	instance := documentOwner(owner)
+	return func(c *sdk.Component, args json.RawMessage) (any, error) {
+		m, err := parseArgs(args)
+		if err != nil {
+			return nil, fmt.Errorf("bad put_many args: %w", err)
+		}
+		kind := rawString(m, "kind")
+		if kind == "" {
+			return nil, fmt.Errorf("put_many needs kind")
+		}
+		if sessionID(m) != "" && kind != "fabricprog" {
+			return sdk.ErrCode("sessions may only put curated kinds (fabricprog); '"+
+				kind+"' is harness-managed", "forbidden-kind"), nil
+		}
+		rawDocs, ok := m["docs"]
+		if !ok {
+			return nil, fmt.Errorf("put_many needs docs")
+		}
+		var entries []putManyEntry
+		if err := json.Unmarshal(rawDocs, &entries); err != nil {
+			return nil, fmt.Errorf("put_many docs: %w", err)
+		}
+		for i := range entries {
+			if entries[i].ID == "" {
+				return nil, fmt.Errorf("put_many doc %d needs an id", i)
+			}
+			if len(entries[i].Value) == 0 {
+				return nil, fmt.Errorf("put_many doc %s needs a value", entries[i].ID)
+			}
+			if !json.Valid(entries[i].Value) {
+				return nil, fmt.Errorf("put_many doc %s value must be valid JSON", entries[i].ID)
+			}
+		}
+
+		// ALL OR NOTHING: one transaction over the whole batch, the same
+		// row-lock discipline put uses (SELECT ... FOR UPDATE then insert or
+		// bump), so a fork copy is either entirely there or entirely absent.
+		tx, err := db.BeginTx(context.Background(), nil)
+		if err != nil {
+			return nil, fmt.Errorf("put_many: %w", err)
+		}
+		defer func() { _ = tx.Rollback() }() // no-op once committed
+
+		revs := make([]map[string]any, 0, len(entries))
+		for _, e := range entries {
+			if e.ExpectRev > 0 {
+				res, err := tx.Exec(
+					`UPDATE docs SET rev = rev + 1, value = ?, updated_at = NOW()
+					 WHERE instance_id = ? AND kind = ? AND id = ? AND rev = ?`,
+					string(e.Value), instance, kind, e.ID, e.ExpectRev)
+				if err != nil {
+					return nil, fmt.Errorf("put_many: %w", err)
+				}
+				if n, _ := res.RowsAffected(); n == 0 {
+					var cur int64
+					switch err := tx.QueryRow(
+						`SELECT rev FROM docs WHERE instance_id = ? AND kind = ? AND id = ?`,
+						instance, kind, e.ID).Scan(&cur); err {
+					case sql.ErrNoRows:
+						return sdk.ErrCode("put_many "+kind+":"+e.ID+": not found", "rev-conflict"), nil
+					case nil:
+						return map[string]any{"ok": false, "error": "rev conflict",
+							"code": "rev-conflict", "currentRev": cur}, nil
+					default:
+						return nil, fmt.Errorf("put_many: %w", err)
+					}
+				}
+				revs = append(revs, map[string]any{"id": e.ID, "rev": e.ExpectRev + 1})
+				continue
+			}
+			var cur int64
+			switch err := tx.QueryRow(
+				`SELECT rev FROM docs WHERE instance_id = ? AND kind = ? AND id = ? FOR UPDATE`,
+				instance, kind, e.ID).Scan(&cur); err {
+			case sql.ErrNoRows:
+				if _, err := tx.Exec(
+					`INSERT INTO docs (instance_id, kind, id, rev, value, updated_at)
+					 VALUES (?, ?, ?, 1, ?, NOW())`,
+					instance, kind, e.ID, string(e.Value)); err != nil {
+					return nil, fmt.Errorf("put_many: %w", err)
+				}
+				cur = 0
+			case nil:
+				if e.ExpectRev == -1 {
+					return sdk.ErrCode("put_many "+kind+":"+e.ID+": already exists", "rev-conflict"), nil
+				}
+				if _, err := tx.Exec(
+					`UPDATE docs SET rev = rev + 1, value = ?, updated_at = NOW()
+					 WHERE instance_id = ? AND kind = ? AND id = ?`,
+					string(e.Value), instance, kind, e.ID); err != nil {
+					return nil, fmt.Errorf("put_many: %w", err)
+				}
+			default:
+				return nil, fmt.Errorf("put_many: %w", err)
+			}
+			revs = append(revs, map[string]any{"id": e.ID, "rev": cur + 1})
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, fmt.Errorf("put_many: %w", err)
+		}
+		return sdk.OK(map[string]any{"written": len(entries), "revs": revs}), nil
 	}
 }
 

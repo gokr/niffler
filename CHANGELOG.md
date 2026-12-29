@@ -8,6 +8,21 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The store has a batched write: `put_many`.** One call writes a batch of
+  documents of one kind in a single transaction — all or nothing, `put`'s
+  `expectRev` semantics per entry, reply `{ok, written, revs}` — and both
+  engines (sqlite, tidb) implement it. It is hidden and engine-internal (a
+  session caller is refused harness-managed kinds like for `put`), and it is
+  what makes a conversation fork cheap: `agent`'s `forkHistory` now copies
+  the transcript in batches of up to 256 messages / 3 MB instead of one store
+  round trip per message, so a fork of a 3500-message conversation went from
+  ~90 s to a couple of seconds. `agent_fork` also declares
+  `x-harness.timeoutMs: 300000` (it is a bulk copy, not a 10 s control call).
+- **`store-sqlite`'s per-put vector-index lookup uses the primary key.** The
+  rowid lookup for the derived embedding index omitted `instance_id` from its
+  WHERE clause and so was a full scan of the covering index on every write —
+  ~20 ms per document on a 1.5 GB store (a 256-doc `put_many` took 5.5 s
+  instead of 50 ms). It now matches `indexDoc`'s instance-scoped lookup.
 - **`session_branch` — rewind a conversation to a completed turn** (issue #67).
   From a source conversation and a turn boundary, create a NEW root
   conversation whose history is the replay-valid prefix up to that turn: a

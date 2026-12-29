@@ -2385,6 +2385,15 @@ succeeds only when the document does not exist yet and is refused with
 `rev-conflict` otherwise, so a caller can establish a single owner without a
 read-then-write race. `expectRev: 0` (the default) is an unconditional upsert.
 
+`put_many {kind, docs: [{id, value, expectRev?}]}` writes a batch of documents
+of ONE kind in a single transaction — **all or nothing**: any refused entry
+(rev-conflict, create-only collision, malformed value) rolls the whole batch
+back. The reply is `{ok, written, revs: [{id, rev}]}`. Hidden (engine-internal):
+core and components use it for bulk copies — a conversation fork writes its
+copied transcript in batches, which is one round trip per batch instead of one
+per message. Each entry keeps `put`'s `expectRev` semantics, and a session
+caller is refused for harness-managed kinds exactly like `put`.
+
 `list` takes `{kind, idPrefix?, limit?, after?}` and returns
 `{ok, items: [{id, rev, value}], hasMore, nextAfter?}`.
 
