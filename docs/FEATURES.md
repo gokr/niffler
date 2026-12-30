@@ -143,8 +143,10 @@ window"; [WIRE.md](WIRE.md) "Subjects", "Approvals", "Attachments".
 - Provider/model pins are one selection: a model-only call pins the provider it
   resolves under in the same write; explicit pins never silently fall through;
   legacy half-pins are healed on resume; subagents inherit the whole pin.
-- Workspace pinning (`cwd`), immutable per conversation, with a workspace set
-  that includes linked git worktrees and sibling checkouts of the same origin.
+- Workspace pinning (`cwd`), immutable per conversation except a workspace
+  whose directory has been deleted (it falls back to the harness root unchosen
+  and stays repinnable), with a workspace set that includes linked git worktrees
+  and sibling checkouts of the same origin.
 - Mid-turn steering, turn-bound advisory delivery, repo-map appends and
   asynchronous LSP diagnostics — folded as append-only history (clean
   diagnostics are display/storage-only and never enter model history).
@@ -480,8 +482,15 @@ See [WIRE.md](WIRE.md) "x-harness schema extensions".
   a linked worktree; reads unnarrowed; not a mutex — path striping is
   unchanged).
 - `session_info.workspace` reports root/roots/linked/branch/primaryRoot/
-  submodule/isolation/writable from the stored header; the same facts ride
-  private `__workspace` dispatch context. Neither enters the frozen prompt.
+  submodule/isolation/writable from the stored header, or `{root, missing:
+  true, fallback}` when that directory is gone; the same facts ride private
+  `__workspace` dispatch context. Neither enters the frozen prompt.
+- A deleted workspace is recoverable: the next session call falls back to the
+  harness root as unchosen (`cwdPinned: false`, repinnable again), resets
+  `isolation` to `shared`, announces `ev.workspace.opened` and appends one
+  `workspace-lost` notice to the transcript — history only, no prompt-cache
+  rebuild (see
+  [WIRE.md](WIRE.md#workspace-loss-and-recovery-a-dead-cwd)).
 - Live set invalidation: a tree created mid-conversation is admitted on the next
   dispatch (a sub-second `stat` on the checkout graph), with no grant and no
   restart.
