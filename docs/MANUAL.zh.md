@@ -746,7 +746,10 @@ true`，加上窗口——否则上下文仪表会一直显示
 压缩前的数字，直到下一个回合测量它。下一个请求的
 测量用量会替换该估计值。辅助摘要继承会话的
 已解析 provider/model；它不会静默跟随之后的全局 provider
-切换。回复报告 `compacted: true` 以及 `beforeTokens`、`afterTokens`
+切换。在上限处被截断的摘要（`finish_reason: "length"`）会以倍增的上限
+（除非这会超过运行器的 `maxTotalOutputTokens` 预算）和 `reasoning_effort: "low"`
+重试一次；只有第二次截断才会以 `summary-output-truncated` 拒绝。
+回复报告 `compacted: true` 以及 `beforeTokens`、`afterTokens`
 和 `generation`，或者报告 `compacted: false` 以及精确的拒绝/失败
 原因（例如 `no permitted cut exists yet`、`input-budget-exceeded`、
 `summary-output-truncated`、无效的候选详情，或压缩器不可用）。
@@ -2922,7 +2925,7 @@ make build
 | `fabricprog` | 程序名 | 模型管理的 fabric 程序库（`fabric {name}` 运行其中一个） |
 | `profile` | profile 名 | `profile` 核心工具的具名工具配置选择器列表；在会话第一轮时解析一次，写入该会话的直接工具集 |
 | `approval` | `<sessionId>:<key>` | 客户端的“不再询问”授权（以工具为键，程序形态的调用则为 `tool:<digest>`）；核心读取它以跳过审批门 |
-| `contextreceipt` | `<convId>:<requestId>` | 溢出恢复尝试的请求级回执，在消耗之前写入，并用结果更新 |
+| `contextreceipt` | `<convId>:<requestId>` | 溢出恢复尝试（每个逻辑请求一个，每次尝试前重写）的请求级回执，在消耗之前写入，并用结果更新 |
 | `compaction_input` | `<convId>:<attemptId>` | 分页的压缩前快照，压缩组件据此校验，运行器据此提交（页为 `<id>:p<idx>`）。瞬态：尝试一结算就删除，因崩溃或超时尝试而孤立的页会在 600 秒后清扫——任何东西都不得将其视为持久（只有 `context_projection` 是持久的） |
 | `context_projection` | `<convId>` | 每个会话一个文档——已提交的上下文投影（`version`、`generation`、`canonicalHigh`、`renderer`、规范化后的 `checkpoint`、持久的 `covered` 规范范围、`retained` id、`prunes`、`measurements`、`provenance`），运行器在压缩后复用它。基于上一代以 `expectRev` 写入一次；它是重启后重建提供商视图的真相来源，当通知指名 `checkpoint` 引用时，召回解析器会读取其 `checkpoint`/`generation` |
 | `spill` | `<convId>:<n>` | 从上下文窗口中提升出来的超大工具结果，可用 `context_recall {"ref": {"source": "spill", "id": "…"}}` 寻址。提升在追加时尽力而为（失败则保留临时文件指针且不添加引用）；缺失、为空或格式错误的 spill 文档会被大声拒绝，而不是作为空成功来回答，并且修剪门在修剪前会重新校验该文档，因此损坏的 spill 绝不会导致最后一份副本丢失 |

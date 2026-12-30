@@ -1262,7 +1262,10 @@ true`, plus the window — or the context gauge would keep showing the
 pre-compaction number until the next turn measured it. The next request's
 measured usage replaces the estimate. The auxiliary summary inherits the conversation's
 resolved provider/model; it does not silently follow a later global-provider
-switch. The reply reports `compacted: true` with `beforeTokens`, `afterTokens`
+switch. A summary cut off at the output cap (`finish_reason: "length"`) is
+retried once with a doubled cap (unless that would exceed the runner's
+`maxTotalOutputTokens` budget) and `reasoning_effort: "low"`; only a second
+truncation declines with `summary-output-truncated`. The reply reports `compacted: true` with `beforeTokens`, `afterTokens`
 and `generation`, or `compacted: false` with the precise decline/failure
 reason (for example `no permitted cut exists yet`, `input-budget-exceeded`,
 `summary-output-truncated`, an invalid candidate detail, or an unavailable
@@ -1799,7 +1802,11 @@ separate replaceable component — [COMPACTION.md](COMPACTION.md)):
   actually enforces, and continuing to measure against a catalog number it does
   not use would refuse every request that looked like it fit. The offset is
   only ever raised by a refusal, and
-  `ev.session.<id>.context {reason: "calib:refusal"}` reports both counts.
+  `ev.session.<id>.context {reason: "calib:refusal"}` reports both counts. A
+  repeat refusal carrying no provider count proves the measure under-counts
+  too: the offset is raised by a conservative share of the local estimate
+  (`max(localCount div 7, 1)`), and that `calib:refusal` event carries no
+  `providerTokens`.
 - The trigger measures in the **provider's scale, not the estimate's**: every
   successful response re-measures a calibration offset (reported
   `prompt_tokens` minus the local estimate of the same request) and
@@ -5920,7 +5927,7 @@ only a subset — this table is the complete list):
 | `fabricprog` | program name | the model-curated fabric program library (`fabric {name}` runs one) |
 | `profile` | profile name | named tool-profile selector list of the `profile` core tool; resolved once into a conversation's direct toolset at its first turn |
 | `approval` | `<sessionId>:<key>` | a client's "don't ask again" grant (keyed by tool, or `tool:<digest>` for program-shaped calls); core reads it to skip the approval gate |
-| `contextreceipt` | `<convId>:<requestId>` | the request-scoped receipt of an overflow-recovery attempt, written before it is spent and updated with the outcome |
+| `contextreceipt` | `<convId>:<requestId>` | the request-scoped receipt of an overflow-recovery attempt (one per logical request, rewritten before each of up to two attempts), written before it is spent and updated with the outcome |
 | `compaction_input` | `<convId>:<attemptId>` | the paged pre-compaction snapshot the compaction component verifies and the runner commits from (pages are `<id>:p<idx>`). Transient: deleted as soon as the attempt settles, and pages orphaned by a crashed or timed-out attempt are swept after 600 s — nothing may treat it as durable (only `context_projection` is) |
 | `toolpairrepair` | `<convId>` | the durable record of tool-call pairing repairs: `{appliedThrough, count, firstAt, at, repaired: [{action: "synthesized"|"dropped", callId?, id?, toolCallId?, name?, assistant?, at, dispatched?, replay?}]}`. A synthesized entry names `dispatched`/`replay` when a surviving `toolintent` record proved the call was issued. Written when a load had to repair the projection (a tool result that never reached the store, or one answering a call that is gone); a canonical append the store does not confirm stops the turn instead of being recorded after the fact. Merged by call id / message id, so re-deriving the repair adds nothing; canonical history is never rewritten. Reported by `context_status` as `toolPairRepair` (see [WIRE.md](WIRE.md#tool-call-pairing-repaired-projections)) |
 | `toolintent` | `<convId>:<turnId>:<callId>` | one IN-FLIGHT tool call: `{conversationId, turnId, callId, tool, component, argsDigest, replay, startedAt}`, written immediately before the call is published and deleted once its result is committed (or, at the next load, once its fate is reported). Its presence is PROOF the call was dispatched — the load-time tool-pair repair uses it to say "this call may already have run" instead of warning generically, and the tool's `x-harness.replay` answer decides whether re-issuing is described as harmless. Its absence is not proof of the opposite (the write is best-effort). Best-effort, never fails a turn, swept with the conversation; reported by `context_status` as `dispatchIntents` (see [WIRE.md](WIRE.md#tool-dispatch-records-toolintent)) |

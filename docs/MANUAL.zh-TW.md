@@ -713,6 +713,9 @@ session 呼叫設定（Web UI 將它們公開為 `/approvals`、`/limit` 和 `/c
   `estimated: true`，加上視窗——否則情境量表會持續顯示壓縮前的數字，直到
   下一個回合測量它為止。下一個請求的測量用量會取代該估計。輔助摘要會繼承
   會話已解析的 provider/model；它不會靜默跟隨之後的全域 provider 切換。
+  在上限處被截斷的摘要（`finish_reason: "length"`）會以倍增的上限
+  （除非這會超過 runner 的 `maxTotalOutputTokens` 預算）和 `reasoning_effort: "low"`
+  重試一次；只有第二次截斷才會以 `summary-output-truncated` 拒絕。
   回覆會報告 `compacted: true` 及 `beforeTokens`、`afterTokens` 和
   `generation`，或報告 `compacted: false` 及精確的拒絕/失敗原因（例如
   `no permitted cut exists yet`、`input-budget-exceeded`、
@@ -3066,7 +3069,7 @@ core 及其元件使用中的種類（store 工具自身的 docstring 只列出
 | `fabricprog` | 程式名稱 | 由模型精選的 fabric 程式庫（`fabric {name}` 執行其中一個） |
 | `profile` | 設定檔名稱 | `profile` core 工具的具名工具設定檔選擇器清單；在其第一個回合時解析一次並寫入會話的直接工具集 |
 | `approval` | `<sessionId>:<key>` | 用戶端的「不要再問」授權（以工具為鍵，或程式形狀的呼叫為 `tool:<digest>`）；core 讀取它以跳過核准閘門 |
-| `contextreceipt` | `<convId>:<requestId>` | 溢位復原嘗試的要求範圍收據，在耗用之前寫入，並以結果更新 |
+| `contextreceipt` | `<convId>:<requestId>` | 溢位復原嘗試（每個邏輯請求一個，每次嘗試前重寫）的要求範圍收據，在耗用之前寫入，並以結果更新 |
 | `compaction_input` | `<convId>:<attemptId>` | 分頁的壓縮前快照，壓縮元件據以驗證、執行器據以提交（分頁為 `<id>:p<idx>`）。短暫性：嘗試一結算即刪除，而因當機或逾時的嘗試而孤兒化的分頁會在 600 秒後清掃——任何東西都不得將其視為持久（只有 `context_projection` 才是） |
 | `context_projection` | `<convId>` | 每個會話一份文件——已提交的上下文投影（`version`、`generation`、`canonicalHigh`、`renderer`、正規化的 `checkpoint`、持久的 `covered` 正規範圍、`retained` id、`prunes`、`measurements`、`provenance`），執行器在壓縮後重用。以前一代的 `expectRev` 寫入一次；它是重新啟動時重建供應商視圖的真相來源，而當通知指名 `checkpoint` 參照時，回想解析器會讀取它的 `checkpoint`/`generation` |
 | `spill` | `<convId>:<n>` | 一個被提升出上下文視窗的過大工具結果，可用 `context_recall {"ref": {"source": "spill", "id": "…"}}` 定址。提升在附加時為盡力而為（失敗會保留暫存檔指標且不加入參照）；缺失、空或格式錯誤的 spill 文件會被大聲拒絕，而非以空成功回應，且修剪閘門在修剪前會重新驗證該文件，因此損壞的 spill 絕不可能賠上最後一份副本 |
