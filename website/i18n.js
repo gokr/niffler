@@ -152,7 +152,7 @@
       "ed.config.h": "One settings surface",
       "ed.config.p": "every component publishes a discoverable config domain: list, inspect and patch with schema validation, compare-and-set revisions and approval — secrets redacted, human-only keys writable only by a person",
       "ed.store.h": "A store that answers",
-      "ed.store.p": "server-side full-text search, plus nearest-neighbour search over embeddings on SQLite — one contract; TiDB reports vectors unsupported",
+      "ed.store.p": "server-side full-text search, all-or-nothing batched writes (a conversation fork copies its transcript in batches), plus nearest-neighbour search over embeddings on SQLite — one contract; TiDB reports vectors unsupported",
 
       "cl.kicker": "Clients, not containers",
       "cl.h2": "The harness<br><em>isn't a UI.</em>",
@@ -329,7 +329,7 @@
       "ed.config.h": "统一设置面板",
       "ed.config.p": "每个组件都发布可发现的配置域：列出、查看与修补，带 schema 校验、比较并交换的修订号与审批——密钥脱敏，仅人类可写的键只有人能修改",
       "ed.store.h": "会回答问题的存储",
-      "ed.store.p": "服务端全文搜索，以及在 SQLite 上对嵌入向量做最近邻搜索——同一份契约；TiDB 会明确报告不支持向量查询",
+      "ed.store.p": "服务端全文搜索、全有或全无的整批写入（fork 会话时按批复制记录），以及在 SQLite 上对嵌入向量做最近邻搜索——同一份契约；TiDB 会明确报告不支持向量查询",
 
       "cl.kicker": "客户端，不是容器",
       "cl.h2": "框架<br><em>不是界面。</em>",
@@ -506,7 +506,7 @@
       "ed.config.h": "統一設定面板",
       "ed.config.p": "每個元件都發布可發現的設定域：列出、檢視與修補，帶 schema 驗證、比較並交換的修訂號與審批——密鑰去識別化，僅人類可寫的鍵只有人能修改",
       "ed.store.h": "會回答問題的儲存",
-      "ed.store.p": "伺服器端全文搜尋，以及在 SQLite 上對嵌入向量做最近鄰搜尋——同一份契約；TiDB 會明確回報不支援向量查詢",
+      "ed.store.p": "伺服器端全文搜尋、全有或全無的整批寫入（fork 會話時按批複製記錄），以及在 SQLite 上對嵌入向量做最近鄰搜尋——同一份契約；TiDB 會明確回報不支援向量查詢",
 
       "cl.kicker": "用戶端，不是容器",
       "cl.h2": "框架<br><em>不是介面。</em>",
