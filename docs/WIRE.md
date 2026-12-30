@@ -832,13 +832,17 @@ ev.session.<id>.context     # {sessionId, turnId?, reason, detail?, promptTokens
                        #   window this provider actually enforces, which can be
                        #   BELOW what the catalog advertises, and admission now
                        #   measures against it; `calib:refusal`
-                       #   ({providerTokens, estimatedTokens, calib}) — the
+                       #   ({providerTokens?, estimatedTokens, calib}) — the
                        #   provider's own prompt count replaces the local
-                       #   estimate for every rung that follows;
+                       #   estimate for every rung that follows (on a repeat
+                       #   refusal with no count, the offset is raised by a
+                       #   conservative share of the estimate and
+                       #   `providerTokens` is absent);
                        #   `reserve:clamped` ({reserveTokens, promptTokens,
                        #   context}) — the prompt fit and only the requested
                        #   completion budget did not, so recovery asked for a
-                       #   shorter reply instead of dropping history
+                       #   shorter reply (clamped with a `window/128 + 512`
+                       #   margin below the ceiling) instead of dropping history
 ev.session.<id>.retry       # {sessionId, turnId, attempt, maxRetries, delayMs, error}
                        #   a transient LLM failure is being retried after delayMs
                        #   (exponential backoff; NIF_LLM_MAX_RETRIES, default 2).
@@ -1747,6 +1751,9 @@ decision and change nothing about it:
   schema names, immediately before the request is published. Absent when
   there is nothing to report. A hook `ask` prompt is the human prompt for
   that call too, so it carries the same `advisories` alongside `hookReason`.
+
+A hook `ask` is itself the human prompt for the call, so its request carries
+both the hook reason and the advisory findings.
 
 A client that renders neither still falls back to its generic
 tool + arguments prompt; a client that renders them (niffler-tui's modal
