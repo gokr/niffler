@@ -383,6 +383,48 @@ proc main() =
   let afterDel = call(nc, "store", "list", %*{"kind": "test"})
   check("store list excludes tombstoned", afterDel{"items"}.len == 1, $afterDel)
 
+  # --- put_many: one transaction for a bulk copy -------------------------
+  # The fork copy of a long transcript (core/agent) writes its messages in
+  # batches; the contract is put's semantics applied to every entry in ONE
+  # transaction, all or nothing.
+  let pmOk = call(nc, "store", "put_many",
+                  %*{"kind": "bulk", "docs": [
+                    {"id": "b1", "value": {"n": 1}},
+                    {"id": "b2", "value": {"n": 2}},
+                    {"id": "b3", "value": {"n": 3, "text": "bulksearchtoken"}}]})
+  check("put_many writes the whole batch", pmOk{"ok"}.getBool(false) and
+        pmOk{"written"}.getInt(0) == 3 and pmOk{"revs"}.len == 3, $pmOk)
+  let bList = call(nc, "store", "list", %*{"kind": "bulk"})
+  check("put_many docs are visible", bList{"items"}.len == 3 and
+        bList{"items"}[0]{"id"}.getStr("") == "b1" and
+        bList{"items"}[0]{"rev"}.getInt(0) == 1, $bList)
+  # only conversation/message index value text; any other kind indexes its id
+  # — a hit on the id proves put_many maintained the derived index row.
+  let bSearch = call(nc, "store", "search",
+                     %*{"kind": "bulk", "query": "b3"})
+  check("put_many feeds the search index",
+        bSearch{"ok"}.getBool(false) and bSearch{"items"}.len == 1 and
+        bSearch{"items"}[0]{"id"}.getStr("") == "b3", $bSearch)
+  # a rev conflict ANYWHERE rolls the WHOLE batch back: no partial copy
+  let pmConflict = call(nc, "store", "put_many",
+                        %*{"kind": "bulk", "docs": [
+                          {"id": "b4", "value": {"n": 4}},
+                          {"id": "b2", "value": {"n": 20}, "expectRev": -1}]})
+  check("put_many is all-or-nothing on a conflict",
+        not pmConflict{"ok"}.getBool(false) and
+        pmConflict{"code"}.getStr("") == "rev-conflict", $pmConflict)
+  let bAfterConflict = call(nc, "store", "list", %*{"kind": "bulk", "idPrefix": "b4"})
+  check("put_many rolled the earlier entry back",
+        bAfterConflict{"items"}.len == 0, $bAfterConflict)
+  # upsert bumps revs; expectRev compares and sets
+  let pmUpsert = call(nc, "store", "put_many",
+                      %*{"kind": "bulk", "docs": [
+                        {"id": "b1", "value": {"n": 10}},
+                        {"id": "b2", "value": {"n": 20}, "expectRev": 1}]})
+  check("put_many upserts and honours expectRev", pmUpsert{"ok"}.getBool(false) and
+        pmUpsert{"revs"}.len == 2 and
+        pmUpsert{"revs"}[1]{"rev"}.getInt(0) == 2, $pmUpsert)
+
   # unknown doc
   let nf = call(nc, "store", "get", %*{"kind": "nope", "id": "x"})
   check("store missing doc not-found", not nf{"ok"}.getBool(false) and
