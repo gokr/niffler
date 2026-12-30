@@ -122,7 +122,7 @@ window"; [WIRE.md](WIRE.md) "Subjects", "Approvals", "Attachments".
   `never`), ensured on demand and resumable from the store; killing a runner
   loses only the in-flight turn.
 - Per-conversation subjects: `.call` (turns and control), `.steer`, `.advise`,
-  `.map`, `.diag`, `.tool` (nested-call proxy).
+  `.map`, `.diag`, `.memory`, `.tool` (nested-call proxy).
 - Turns never nest; separate conversations run concurrently. A second turn or
   any call that needs the running turn is refused `busy` immediately; a
   control-only call (`title`, `provider`, `model`, `thinking`, `approvals`,

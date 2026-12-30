@@ -653,6 +653,14 @@ svc.session.<id>.diag   # fire-and-forget event envelope {conversationId, path, 
                         #   to history once; a clean:true whole-file verdict is
                         #   display/storage-only (kind diagnostic) and never enters
                         #   model history. A cold or absent server yields a one-line note
+svc.session.<id>.memory # fire-and-forget event envelope {block, why} from the
+                        #   memory component: a bounded recall block the runner
+                        #   appends to history once (append-only, never the
+                        #   frozen prefix)
+svc.session.<id>.tool   # nested session-call proxy for session-context tools
+                        #   (fabric, agent): call envelopes validated against the
+                        #   dispatch's lease (see "Nested-call leases (keyed)")
+                        #   and answered through the normal dispatch gate
 cancel.<component>     # turn-cancel side-channel (see "Cancellation"): a runner
                         #   publishes an event envelope {sessionId, tool, ts} when
                         #   it abandons an in-flight dispatch; components opt in
