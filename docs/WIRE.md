@@ -1538,7 +1538,10 @@ their workspace and grants were fixed at birth (see "Subagent continuation").
 
 Hidden client tool `agent_fork {source, cwd, fork?}` copies completed history
 using the same replayable-turn selection as a supervised fork, prepares a
-conversation and pins its workspace without starting a turn. It returns
+conversation and pins its workspace without starting a turn. The copy is
+written in store `put_many` batches, and the tool declares
+`x-harness.timeoutMs: 300000` — it is a bulk copy, so a client awaiting it
+directly must not apply the 10 s control-plane norm. It returns
 `sessionId`, `cwd`, `origin`, `fork`, and `checkpointCopied:false`:
 compaction checkpoints are not copied;
 the new conversation receives raw completed history. At birth it snapshots the

@@ -297,8 +297,10 @@ See [MANUAL.md](MANUAL.md) "Shipped components" (the per-component reference).
 ### Storage
 
 - `store` — the document store over the bus: `put`, `get`, paged `list`,
-  server-side `search`, hidden `del`, hidden `selftest`; rev-based optimistic
-  concurrency; session write fence for curated kinds.
+  server-side `search`, hidden `del`, hidden `selftest`; hidden batched
+  `put_many` (one transaction, all or nothing) for bulk copies such as a fork's
+  transcript; rev-based optimistic concurrency; session write fence for curated
+  kinds.
 - Two engines behind one contract: SQLite (default; FTS5 index, embedded
   migrations, WAL, single-writer flock) and TiDB/MySQL (shared cluster, row
   locks, no flock), selected at boot; identical result semantics.

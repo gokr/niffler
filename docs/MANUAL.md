@@ -476,7 +476,7 @@ workspace), so the conversation and its "Niffler N" label survive.
 
 ### Store engines
 
-The store's **bus contract is the artifact**: `put/get/list/search/del`,
+The store's **bus contract is the artifact**: `put/put_many/get/list/search/del`,
 `expectRev` optimistic concurrency, id-ordered lists (docs/WIRE.md).
 Two engines implement it and register as component `store` with identical
 tools — consumers never learn which engine is live. Selection is a boot-time

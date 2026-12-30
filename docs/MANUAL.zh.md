@@ -71,7 +71,7 @@
 
 | 组件 | 语言 | 清单 | 它做什么 |
 |---|---|---|---|
-| `store` | Go | 必需 | 总线上的文档存储（`put/get/list/search/del`，基于 rev 的并发控制）。五个工具都是 on-demand，`del` 还额外隐藏——core 删除记录，模型不能。引擎以同名注册、工具集完全相同（`put`/`get`/`list`/`search`/`del`），每个引擎还有一个隐藏的 `selftest`（供 `/doctor` 使用）：`store-sqlite`（Go，SQLite + goose 迁移，`var/store.db`）是**默认**；`store-tidb` 仍可用 `NIF_STORE_BACKEND=tidb` 选择——Nim/bitbarrel 引擎已在 0.4.0 移除，见[存储引擎](#store-engines) |
+| `store` | Go | 必需 | 总线上的文档存储（`put/get/list/search/del`，基于 rev 的并发控制），另有 `put_many`——对单一 kind 的批量、全有或全无 `put`（单事务；隐藏：core 和组件用它做批量复制，例如 fork 的转录）。五个面向模型的工具都是 on-demand，`del` 还额外隐藏——core 删除记录，模型不能。引擎以同名注册、工具集完全相同（`put`/`put_many`/`get`/`list`/`search`/`del`），每个引擎还有一个隐藏的 `selftest`（供 `/doctor` 使用）：`store-sqlite`（Go，SQLite + goose 迁移，`var/store.db`）是**默认**；`store-tidb` 仍可用 `NIF_STORE_BACKEND=tidb` 选择——Nim/bitbarrel 引擎已在 0.4.0 移除，见[存储引擎](#store-engines) |
 | `bash` | Nim | 必需 | 经典工具：带超时 + 输出上限的 shell 命令。命令作为自己进程组的领导者运行，因此超时或取消的回合会杀死整棵树（退出码 124 / 130）—— 没有孤儿子进程。结果携带 `text`（一个 `(exit N)` 状态行 —— 非零 = 失败；124 = 超时，130 = 已取消，126 = cwd 无法进入（该工具也用 126 表示找到但不可执行），127 = `bash` 不在 `PATH` 上，128 + 信号表示命令杀死了自己（139 = SIGSEGV，143 = SIGTERM）—— 后跟合并的 stdout/stderr；这是 LLM 转录显示的内容）加上机器字段 `exit_code`、`cancelled`，以及当超大输出溢出到 `var/toolout/` 下的文件时的 `spill {path, bytes, lines}`（绝对路径在 `spill.path` 中；可用 `read` 分页，1 小时后清扫）。`run_in_background: true` 将长时间运行的命令（服务器、监视器）交给 `processes` 组件而不是阻塞 —— 见[后台进程](#background-processes-processes) |
 | `repomap` | Nim | 可选 | 排序的工作区地图（docs/research/REPOMAP.md）：约 1KB 的承重文件及其关键定义，由 tree-sitter + 原生 Nim 标签图与个性化 PageRank 构建（aider repomap 移植）。`repo_map {workspace?, focus?, mentionedIdents?, budget?}` 是 onDemand 且 read-effect。工作区打开时自动追加（在 `ev.workspace.opened` 上的一条仅追加历史条目）**默认开启但受门控**（`docs/research/REPOMAP-GATES.md`）：工作区必须至少有 50 个覆盖文件，且其渲染的地图必须至少有 800 字节、25 个符号和 5 个带符号的文件。小型/存根地图会被扣留并记录为 `repo map withheld`；设置 `NIF_REPOMAP_AUTOAPPEND=0` 可禁用追加。显式的 `repo_map` 工具无论这些门控如何都可用。缓存：`var/repomap-tags/`（以 mtime 为键）。可选组件 —— 缺失意味着没有地图，其他一切不变。参数、标签层级和追加载荷：[`repomap` 详解](#repomap-in-detail) |
 | `processes` | Nim | 可选 | 有所有者的长时间运行命令：`process_start`（分离，自己的进程组，立即返回一个 id）、`process_poll`（排空增量输出）、`process_kill`（停止进程组）、`process_list` —— 见[后台进程](#background-processes-processes) |
@@ -220,7 +220,7 @@ stdin/stdout tty（`make run`）是**管理 shell**，不是会话 UI：它只�
 
 ### Store engines
 
-存储的**总线契约就是产物**：`put/get/list/search/del`、`expectRev` 乐观并发、按 id 排序的列表（docs/WIRE.md）。两个引擎实现该契约，并以组件 `store` 注册，提供完全相同的工具——消费者永远不会知道当前运行的是哪个引擎。选择是启动时的一次决定：`NIF_STORE_BACKEND=sqlite|tidb`（默认 `sqlite`）；core 据此解析清单条目中的二进制，遇到未知值则拒绝启动。从未构建的二进制只会发出警告（store 是 `required`，core 就此停下），绝不会被静默替换为另一个引擎的数据库。
+存储的**总线契约就是产物**：`put/put_many/get/list/search/del`、`expectRev` 乐观并发、按 id 排序的列表（docs/WIRE.md）。两个引擎实现该契约，并以组件 `store` 注册，提供完全相同的工具——消费者永远不会知道当前运行的是哪个引擎。选择是启动时的一次决定：`NIF_STORE_BACKEND=sqlite|tidb`（默认 `sqlite`）；core 据此解析清单条目中的二进制，遇到未知值则拒绝启动。从未构建的二进制只会发出警告（store 是 `required`，core 就此停下），绝不会被静默替换为另一个引擎的数据库。
 
 **`search`** 是服务端过滤器（`{kind, query, limit?, after?}` —— 不下载整个 kind，即可按 id/标题查找会话、按内容查找消息；niffler-tui 的 `/session` 使用它）。语义在每个引擎中都是契约：按 kind 划分的索引字段（conversation = id + title，message = id + content 与 reasoning 文本（单文档上限 16KB），其他 kind 仅 id）、每个查询词的大小写不敏感**前缀**匹配（AND），非字母数字字符一律无作用，因此用户输入无需转义；排序/游标/上限沿用 `list` 的规则。引擎只在应答方式上不同：**sqlite** 维护一个 FTS5 索引（`docs_fts`，rowid 与 `docs` 共享，与文档在同一事务中维护；启动时两者不一致就从 `docs` 重建 —— 派生状态，可安全丢弃），而 **tidb** 没有索引，按 id 顺序扫描该 kind 并应用相同的匹配器（结果等价，每次调用 O(kind 中的文档数)）。
 
@@ -2907,7 +2907,7 @@ make build
 
 ## The store
 
-`store` 和其他组件一样，是总线上的文档存储，提供 `put` / `get` / `list` / `del`，并基于 rev 实现乐观并发（`put` 接受 `expectRev`，不匹配时以 `rev-conflict` 失败）。每个引擎还注册了一个隐藏的 `selftest` 工具——一次真正的 put/get/rev/list/`del` 往返，`/doctor` 可以调用它。`put` 还携带 `x-harness.sessionId`，这正是下面写入围栏得以实现的原因。**绑定会话的调用方只能写入受管理的 kind**（目前是 `fabricprog`）：其他所有 kind 都由 harness 管理，会被以 `forbidden-kind` 拒绝，因此任何活动会话都无法破坏转录或组件记录。直接的总线调用方（cli、测试、核心）保留完整访问权限。
+`store` 和其他组件一样，是总线上的文档存储，提供 `put` / `put_many` / `get` / `list` / `search` / `del`，并基于 rev 实现乐观并发（`put` 接受 `expectRev`，不匹配时以 `rev-conflict` 失败）。`put_many` 在单个事务中写入同一 kind 的一批文档（全有或全无，每个条目适用同样的 `expectRev` 规则）——一个隐藏的引擎内部工具，让批量复制（如 fork 的转录）每批只需一次往返，而不是每个文档一次。每个引擎还注册了一个隐藏的 `selftest` 工具——一次真正的 put/get/rev/list/`del` 往返，`/doctor` 可以调用它。`put` 还携带 `x-harness.sessionId`，这正是下面写入围栏得以实现的原因。**绑定会话的调用方只能写入受管理的 kind**（目前是 `fabricprog`）：其他所有 kind 都由 harness 管理，会被以 `forbidden-kind` 拒绝，因此任何活动会话都无法破坏转录或组件记录。直接的总线调用方（cli、测试、核心）保留完整访问权限。
 核心及其组件正在使用的 kind（store 工具自身的 docstring 只列出了其中一部分——此表才是完整列表）：
 
 | Kind | Id | Value |
