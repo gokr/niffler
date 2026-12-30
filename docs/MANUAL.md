@@ -758,7 +758,7 @@ see [The `.env` file](#the-env-file)) and inherit core's environment. `NIF_BIN_D
 | `NIF_CTX_RESERVE` | output tokens held back by context admission; defaults to the model's resolved catalog output cap, `16384` when unknown; `0` disables the reserve | catalog output cap |
 | `NIF_COMPACTION_TOOL` | contract-v1 candidate tool selected by the runner; empty disables summarization but not prune/trim/error admission | `compaction_propose` |
 | `NIF_COMPACTION_TIMEOUT_MS` | whole candidate-call deadline, clamped to 5000–600000 ms; the runner passes it as the dispatch bound (`budget.timeoutMs`) and the candidate tool's own `x-harness.timeoutMs` is the same 600000 ceiling, so a configuration up to the clamp is what the runner actually waits for (a value above the clamp still only extends the component's auxiliary-call deadline — the runner gives up first and the snapshot waits for the 600 s sweep) | `90000` |
-| `NIF_COMPACTION_MAX_LLM_CALLS` | auxiliary summarization call budget granted to one attempt, clamped to 1–16; a candidate reporting more calls than granted is rejected as invalid, and the granted count scales the request's `maxTotalInputTokens`/`maxTotalOutputTokens`. The shipped `compaction` component makes one auxiliary call, plus one retry with a doubled output cap and `reasoning_effort: "low"` when the summary is cut off at the cap, and reports the actual `llmCalls` count — the budget is for a summarizer that iterates | `4` |
+| `NIF_COMPACTION_MAX_LLM_CALLS` | auxiliary summarization call budget granted to one attempt, clamped to 1–16; a candidate reporting more calls than granted is rejected as invalid, and the granted count scales the request's `maxTotalInputTokens`/`maxTotalOutputTokens`. The shipped `compaction` component makes one auxiliary call per chunk of a covered span too large for one request (each chunk fits the model window, `budget.maxInputTokensPerCall`, and is merged into the partial checkpoint the previous call produced), retries once with a doubled output cap and `reasoning_effort: "low"` when a summary is cut off at the cap, and reports the actual `llmCalls` count — the budget is for a summarizer that iterates | `4` |
 | `NIF_COMPACTION_MAX_SUMMARY_TOKENS` | per-call checkpoint output cap, clamped to 128–32768 and floored at 128 by the shipped component | `4096` |
 | `NIF_OBSERVE_RING` | messages retained in observe's global ring; accepted range 1–10000, outside it the component exits non-zero | `2000` |
 | `NIF_OBSERVE_RING_BYTES` | approximate wire bytes retained in the global ring; accepted range 65536–104857600 | `16777216` |
@@ -1804,9 +1804,13 @@ separate replaceable component — [COMPACTION.md](COMPACTION.md)):
   only ever raised by a refusal, and
   `ev.session.<id>.context {reason: "calib:refusal"}` reports both counts. A
   repeat refusal carrying no provider count proves the measure under-counts
-  too: the offset is raised by a conservative share of the local estimate
-  (`max(localCount div 7, 1)`), and that `calib:refusal` event carries no
-  `providerTokens`.
+  too, so the offset is raised before the ladder re-measures:
+  `max(localCount div 7, 1)` when the refusal names no ceiling either, and the
+  hard remainder `ceiling - requestedReply` when it does — the provider refused
+  prompt + that reply against its ceiling, so the prompt alone is at least the
+  remainder. A reply-budget clamp that does not actually lower the budget is
+  not a reduction; the prompt has to come down instead. That `calib:refusal`
+  event carries no `providerTokens`.
 - The trigger measures in the **provider's scale, not the estimate's**: every
   successful response re-measures a calibration offset (reported
   `prompt_tokens` minus the local estimate of the same request) and
