@@ -758,7 +758,9 @@ Session runners: one conversation = one process. The system harness
 `session-<id>` in the catalog is the readiness signal) and forwards the
 turn to `svc.session.<id>.call`. Clients keep a single stable address
 (`svc.core.call`); runners are ephemeral — history lives in the store,
-a fresh runner resumes the conversation on the next call.
+a fresh runner resumes the conversation on the next call. A malformed call
+envelope on the runner subject gets a `bad-envelope` reply (the envelope id
+salvaged when the payload is JSON) and the runner keeps serving.
 
 Session subjects (the runner emits during a turn as
 `ev.session.<sessionId>.<kind>` — one subject hierarchy per conversation,
@@ -1039,10 +1041,16 @@ calling `core.spawn`) are served from the dispatch's idle slot, and
 `session` calls never block core — each rides its private forwarding inbox
 (`routeSessionCall`) and is completed by `pumpSessionForwards`, so separate
 conversations' turns overlap while a mid-turn conversation refuses further
-turns with `busy` — turns never nest. A forward returns `session-runner-exited`
-if its runner dies without replying, or `session-forward-timeout` after 30
-minutes. Neither is a cancellation or a guarantee that no effects landed;
-clients must not automatically resubmit the turn.
+turns with `busy` — turns never nest. A retiring runner drains before it
+departs, and `routeSessionCall` pumps the catalog and re-checks liveness
+before publishing; a publish that still finds no responders (a runner that
+unsubscribed while its `reg.depart` was unprocessed) drops the stale
+registration and re-routes the envelope once to a fresh runner, with a second
+failure reported as `session-runner-exited`. Otherwise a forward returns
+`session-runner-exited` if its runner dies without replying, or
+`session-forward-timeout` after 30 minutes. Neither is a cancellation or a
+guarantee that no effects landed; clients must not automatically resubmit the
+turn.
 
 - Presence = connection; component death detected by core via NATS disconnect
   plus `reg.depart` (graceful) vs silence (crash). A crash is **propagated**:
