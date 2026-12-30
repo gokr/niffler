@@ -290,11 +290,20 @@ never itself blow the bus `max_payload`):
     "maxSummaryTokens": 2048,
     "maxLlmCalls": 4,
     "maxTotalInputTokens": 64000,
+    "maxInputTokensPerCall": 8000,
     "maxTotalOutputTokens": 8192,
     "timeoutMs": 60000
   }
 }
 ```
+
+`maxInputTokensPerCall` is the model's window: the ceiling ONE auxiliary request
+must fit inside. It is separate from `maxTotalInputTokens`, which is the whole
+attempt's budget (`targetInputTokens × maxLlmCalls`) and can be many times the
+window — a covered span is allowed to exceed the window, it just may not be
+sent in one request. A caller that omits the field leaves the component to fall
+back to `maxTotalInputTokens`, then to no per-call limit (the pre-field
+behaviour), so an older runner is never refused for a missing field.
 
 `trigger` ∈ `pressure | overflow | manual`. The runner derives the target from
 model capacity, output reserve and a safety margin; unknown capacity is
@@ -396,7 +405,11 @@ Rules:
 5. If it still exceeds input capacity, consolidate in bounded sequential chunks
    at whole-message/tool-group boundaries: each call takes the previous
    structured checkpoint plus the next chunk. All calls share
-   `maxLlmCalls`/`maxTotalInputTokens`/`maxTotalOutputTokens`/`timeoutMs`.
+   `maxLlmCalls`/`maxTotalInputTokens`/`maxTotalOutputTokens`/`timeoutMs`, and
+   EACH call fits `maxInputTokensPerCall` (the model window, less what the
+   component itself adds — fixed prefix, tool schemas, reply reserve). A group
+   too large for one call on its own is replaced by an explicit omission marker,
+   never silently dropped and never sent oversized.
    Exhaustion or an indivisible oversized unit produces a **decline**, never
    recursion.
 6. Return one candidate. No self-triggered agent turns, no arbitrary tools, no
