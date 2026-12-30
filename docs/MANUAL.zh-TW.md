@@ -71,7 +71,7 @@
 
 | Component | Language | Manifest | What it does |
 |---|---|---|---|
-| `store` | Go | required | 匯流排上的文件儲存（`put/get/list/search/del`，基於 rev 的並行控制）。五個工具都是 on-demand，`del` 還額外隱藏——core 刪除記錄，模型不能。引擎以同名註冊、工具集完全相同（`put`/`get`/`list`/`search`/`del`），每個引擎還有一個隱藏的 `selftest`（供 `/doctor` 使用）：`store-sqlite`（Go，SQLite + goose 遷移，`var/store.db`）是**預設**；`store-tidb` 仍可用 `NIF_STORE_BACKEND=tidb` 選擇——Nim/bitbarrel 引擎已在 0.4.0 移除，見[儲存引擎](#store-engines) |
+| `store` | Go | required | 匯流排上的文件儲存（`put/get/list/search/del`，基於 rev 的並行控制），另有 `put_many`——對單一 kind 的批次、全有或全無 `put`（單一交易；隱藏：core 和元件用它做批次複製，例如 fork 的逐字稿）。五個面向模型的工具都是 on-demand，`del` 還額外隱藏——core 刪除記錄，模型不能。引擎以同名註冊、工具集完全相同（`put`/`put_many`/`get`/`list`/`search`/`del`），每個引擎還有一個隱藏的 `selftest`（供 `/doctor` 使用）：`store-sqlite`（Go，SQLite + goose 遷移，`var/store.db`）是**預設**；`store-tidb` 仍可用 `NIF_STORE_BACKEND=tidb` 選擇——Nim/bitbarrel 引擎已在 0.4.0 移除，見[儲存引擎](#store-engines) |
 | `bash` | Nim | required | 經典工具：帶逾時＋輸出上限的 shell 命令。命令作為其自身程序群組的領導者執行，因此逾時或取消的回合會殺死整棵樹（退出碼 124 / 130）— 沒有孤兒子程序。結果攜帶 `text`（一個 `(exit N)` 狀態行 — 非零 = 失敗；124 = 逾時，130 = 已取消，126 = cwd 無法進入（該工具也使用 126 表示找到但不可執行），127 = `bash` 不在 `PATH` 上，128 ＋信號表示命令殺死了自己（139 = SIGSEGV，143 = SIGTERM）— 後接合併的 stdout/stderr；這是 LLM 對話記錄顯示的內容）加上機器欄位 `exit_code`、`cancelled`，以及當過大輸出溢出到 `var/toolout/` 下的檔案時的 `spill {path, bytes, lines}`（絕對路徑在 `spill.path` 中；可用 `read` 分頁，1 小時後清掃）。`run_in_background: true` 將長時間執行的命令（伺服器、監看器）交給 `processes` 元件而非阻塞 — 見[背景程序](#background-processes-processes) |
 | `repomap` | Nim | optional | 排序的工作區地圖（docs/research/REPOMAP.md）：約 1KB 的關鍵檔案及其關鍵定義，由 tree-sitter ＋原生 Nim 標籤圖與個人化 PageRank 建構（aider repomap 移植）。`repo_map {workspace?, focus?, mentionedIdents?, budget?}` 是 onDemand 且為讀取效應。工作區開啟自動附加（在 `ev.workspace.opened` 上的一個僅附加歷史條目）**預設開啟但受閘控**（`docs/research/REPOMAP-GATES.md`）：工作區必須至少有 50 個涵蓋檔案，且其渲染的地圖必須至少有 800 位元組、25 個符號和 5 個帶符號的檔案。小型/殘缺的地圖會被扣留並記錄為 `repo map withheld`；設定 `NIF_REPOMAP_AUTOAPPEND=0` 以停用附加。明確的 `repo_map` 工具無論這些閘門如何都可用。快取：`var/repomap-tags/`（以 mtime 為鍵）。選用元件 — 不存在意味著沒有地圖，其他一切不變。參數、標籤層級和附加負載：[`repomap` 詳解](#repomap-in-detail) |
 | `processes` | Nim | optional | 帶有擁有者的長時間執行命令：`process_start`（分離，自有程序群組，立即返回一個 id）、`process_poll`（排空增量輸出）、`process_kill`（停止群組）、`process_list` — 見[背景程序](#background-processes-processes) |
@@ -226,7 +226,7 @@ stdin/stdout tty（`make run`）是**管理 shell**，不是會話 UI：它只�
 
 ### Store engines
 
-儲存的**匯流排契約就是產物本身**：`put/get/list/search/del`、`expectRev` 樂觀並行控制、依 id 排序的清單（docs/WIRE.md）。兩個引擎實作該契約，並以元件 `store` 註冊，提供完全相同的工具——消費者永遠不會知道目前執行的是哪個引擎。選擇是啟動時的一次決定：`NIF_STORE_BACKEND=sqlite|tidb`（預設 `sqlite`）；core 據此解析清單條目中的二進位，遇到未知值則拒絕啟動。從未建置的二進位只會發出警告（store 是 `required`，core 就此停下），絕不會被靜默替換為另一個引擎的資料庫。
+儲存的**匯流排契約就是產物本身**：`put/put_many/get/list/search/del`、`expectRev` 樂觀並行控制、依 id 排序的清單（docs/WIRE.md）。兩個引擎實作該契約，並以元件 `store` 註冊，提供完全相同的工具——消費者永遠不會知道目前執行的是哪個引擎。選擇是啟動時的一次決定：`NIF_STORE_BACKEND=sqlite|tidb`（預設 `sqlite`）；core 據此解析清單條目中的二進位，遇到未知值則拒絕啟動。從未建置的二進位只會發出警告（store 是 `required`，core 就此停下），絕不會被靜默替換為另一個引擎的資料庫。
 
 **`search`** 是伺服器端過濾器（`{kind, query, limit?, after?}` —— 不下載整個 kind，即可依 id/標題尋找工作階段、依內容尋找訊息；niffler-tui 的 `/session` 使用它）。語意在每個引擎中都是契約：依 kind 劃分的索引欄位（conversation = id + title，message = id + content 與 reasoning 文字（單文件上限 16KB），其他 kind 僅 id）、每個查詢詞的大小寫不敏感**前綴**匹配（AND），非字母數字字元一律無作用，因此使用者輸入無需轉義；排序/游標/上限沿用 `list` 的規則。引擎只在應答方式上不同：**sqlite** 維護一個 FTS5 索引（`docs_fts`，rowid 與 `docs` 共享，與文件在同一交易中維護；啟動時兩者不一致就從 `docs` 重建 —— 衍生狀態，可安全丟棄），而 **tidb** 沒有索引，依 id 順序掃描該 kind 並套用相同的匹配器（結果等價，每次呼叫 O(kind 中的文件數)）。
 
@@ -3043,8 +3043,11 @@ make build
 ## The store
 
 `store` 就像其他任何元件一樣——一個位於匯流排上的文件儲存，具備
-`put` / `get` / `list` / `del` 以及以 rev 為基礎的樂觀並行控制
-（`put` 接受 `expectRev`，不符時以 `rev-conflict` 失敗）。每個引擎還註冊了一個隱藏的 `selftest` 工具——一次真正的 put/get/rev/list/`del` 往返，`/doctor` 可以呼叫它。
+`put` / `put_many` / `get` / `list` / `search` / `del` 以及以 rev 為基礎的樂觀並行控制
+（`put` 接受 `expectRev`，不符時以 `rev-conflict` 失敗）。`put_many`
+在單一交易中寫入同一 kind 的一批文件（全有或全無，每個條目適用同樣的
+`expectRev` 規則）——一個隱藏的引擎內部工具，讓批次複製（如 fork 的逐字稿）
+每批只需一次往返，而不是每份文件一次。每個引擎還註冊了一個隱藏的 `selftest` 工具——一次真正的 put/get/rev/list/`del` 往返，`/doctor` 可以呼叫它。
 `put`、`get` 和 `list` 是隨選工具；`del` 是隱藏的——由 core 刪除
 記錄，模型無法。`put` 也帶有 `x-harness.sessionId`，這正是讓下方
 寫入圍籬得以成立的原因。**受會話綁定的呼叫者只能寫入精選的種類**
