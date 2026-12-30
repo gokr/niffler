@@ -225,10 +225,10 @@ proc main() =
   # the live session table: the workspace a root grant is validated against is
   # the tree this conversation is running in, not a header field that does not
   # exist until the workspace was explicitly chosen.
-  ct.liveControls = proc(args: JsonNode): JsonNode =
+  ct.liveControls = proc(args: JsonNode, caller: string): JsonNode =
     let target = args{"sessionId"}.getStr("")
     if not sessions.hasKey(target): return nil
-    serveLiveControlMidTurn(ct, args, sessions[target].workspace)
+    serveLiveControlMidTurn(ct, args, sessions[target].workspace, caller)
   # Idle retirement: a runner with no session call for NIF_RUNNER_IDLE_S
   # exits gracefully (reg.depart; the supervisor's restart-never policy drops
   # it). Conversations resume from the store, and the next session call

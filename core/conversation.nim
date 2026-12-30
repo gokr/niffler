@@ -5742,7 +5742,8 @@ type ControlApply* = object
   applied*: JsonNode ## readback of the fields this call changed
 
 proc applyLiveControls*(ct: CoreTools, sessionId, workspace: string,
-                        args: JsonNode, allowDispatch, isChild: bool):
+                        args: JsonNode, allowDispatch, isChild: bool,
+                        caller = ""):
                           ControlApply =
   ## Validate, persist and report the live conversation controls.
   ##
@@ -5931,6 +5932,8 @@ proc applyLiveControls*(ct: CoreTools, sessionId, workspace: string,
         result.error = %*{"error": "unknown roots field " & key & " (add, remove)"}
         return
     var roots = grantedRootsFor(ct, sessionId)
+    var addReq: seq[string] = @[]
+    var removeReq: seq[string] = @[]
     for key in ["add", "remove"]:
       let list = raw{key}
       if list == nil: continue
@@ -5961,8 +5964,26 @@ proc applyLiveControls*(ct: CoreTools, sessionId, workspace: string,
           return
         if key == "add":
           if norm notin roots: roots.add norm
+          addReq.add norm
         else:
           roots = roots.filterIt(it != norm)
+          removeReq.add norm
+    # A GRANT WIDENS THE WRITE FENCE, so it is a policy change and not an
+    # ordinary control. The human's own client may make it directly (the TUI's
+    # `/roots add` is this same call, carrying a client caller); anyone else —
+    # the model, through a shell or a tool, whose call carries no interactive
+    # caller — must have it APPROVED, on the same transport as a tool gate.
+    # Without this a model could widen its own fence with no prompt at all,
+    # which is what conv-96096b9894da did.
+    if (addReq.len > 0 or removeReq.len > 0) and
+        not (caller.len > 0 and ct.cat.isInteractiveClient(caller)):
+      let granted = if ct.approval != nil:
+        ct.approval.askRoots(sessionId, addReq, removeReq, roots)
+      else: false
+      if not granted:
+        result.error = %*{"error": "root change not approved",
+                           "code": "approval-denied"}
+        return
     let capped = roots[0 ..< min(roots.len, maxWorkspaceRoots - 1)]
     if not ct.saveGrantedRoots(sessionId, workspace, capped):
       result.error = %*{"error": "could not persist the root change; the conversation's roots are unchanged (is the store reachable?)"}
@@ -6029,7 +6050,8 @@ proc reconcileLiveControls*(ct: CoreTools, entry: var Session, sessionId: string
       discard
 
 proc applyLiveControlsTo(ct: CoreTools, entry: var Session, sessionId: string,
-                         args: JsonNode, allowDispatch: bool): JsonNode =
+                         args: JsonNode, allowDispatch: bool,
+                         caller = ""): JsonNode =
   ## Run `applyLiveControls` and copy its readback onto the in-memory session.
   ## Returns nil on success, or the {"error": …} object to hand back to the
   ## caller. An error leaves BOTH records untouched where it was raised: every
@@ -6043,7 +6065,7 @@ proc applyLiveControlsTo(ct: CoreTools, entry: var Session, sessionId: string,
   except CatchableError:
     isChild = false
   let outcome = applyLiveControls(ct, sessionId, entry.workspace, args,
-                                  allowDispatch, isChild)
+                                  allowDispatch, isChild, caller)
   if outcome.error != nil: return outcome.error
   if not outcome.handled: return nil
   let applied = outcome.applied
@@ -6070,7 +6092,7 @@ proc applyLiveControlsTo(ct: CoreTools, entry: var Session, sessionId: string,
       entry.grantedRoots.add r.getStr("")
 
 proc serveLiveControlMidTurn*(ct: CoreTools, args: JsonNode,
-                              workspace: string): JsonNode =
+                              workspace: string, caller = ""): JsonNode =
   ## Serve one `session` call that carries ONLY live controls, while a turn is
   ## running (called from the runner's mid-turn pump instead of answering
   ## `busy`). Returns nil when the call is not eligible — the caller then keeps
@@ -6098,7 +6120,7 @@ proc serveLiveControlMidTurn*(ct: CoreTools, args: JsonNode,
   if workspace.len == 0: return nil
   var entry = Session(workspace: workspace)
   let failure = applyLiveControlsTo(ct, entry, sessionId, args,
-                                    allowDispatch = false)
+                                    allowDispatch = false, caller)
   if failure != nil: return failure
   # Echo what was applied, in the same field names the status readback uses,
   # so a client can render the change without a second call — and state the
@@ -7194,7 +7216,7 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
   # runs are the same operation with the same promise.
   block:
     let failure = applyLiveControlsTo(ct, entry, sessionId, args,
-                                      allowDispatch = true)
+                                      allowDispatch = true, caller)
     if failure != nil: return failure
   # Isolation is NOT a live control: it is a scope, decided BEFORE the turn's
   # dispatch context is built and never mid-turn. A turn already running keeps

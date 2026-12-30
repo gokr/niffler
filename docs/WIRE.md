@@ -1897,6 +1897,24 @@ object clears all three. Job-scoped budgets — `maxRounds`/`maxCalls`/
 `maxTokens` (what the `agent` component freezes into a child's header) and
 `NIF_MAX_TURN_ROUNDS` — remain HARD: they end the turn and never ask, because
 a subagent must not be able to negotiate its own budget.
+- **`roots`** widens a conversation's workspace set (`add`/`remove` arrays of
+absolute existing directories; `/` and the primary workspace are refused; the
+set is capped at eight including the primary). It is a policy change, so a
+call from anyone but the human's own client needs a human:
+  - the human's client — a `reg.publish` `"client": true` component (the TUI's
+    `/roots add`, `cli run`), which the catalog can check — applies the change
+    directly, carrying its own name as the envelope `caller`;
+  - any other caller (the model, a tool, or a bare `cli call`, none of which
+    carries an interactive caller) is asked on the **approval transport**,
+    `tool: "roots"`,
+    `args: {add?, remove?}` plus `roots: {add, remove, current}` showing the
+    whole proposed result. `ok: true` applies and persists the change;
+    `false`, no answer or no reachable human answers
+    `{"error": "root change not approved", "code": "approval-denied"}` and the
+    previous set is untouched;
+  - an invalid request is refused by validation **before** anyone is asked, and
+    a human's "always" for `roots` on that conversation is honored later; the
+    conversation's blanket `approvals: auto` is not.
 - **`compact`** runs the same replaceable-compactor rung the automatic ladder
 runs at pressure, explicitly: the compaction component proposes a checkpoint
 over a permitted cut, core validates and installs it atomically, and the

@@ -351,6 +351,37 @@ proc askContinue*(a: Approval, dimension, detail: string): bool =
                    "args": %*{"dimension": dimension, "detail": detail}}
   askHuman(a, payload, continueTimeoutMs)
 
+proc askRoots*(a: Approval, sessionId: string, add, remove: seq[string],
+               current: seq[string]): bool =
+  ## Ask the human to allow a ROOT GRANT the model asked for. A granted root
+  ## widens the conversation's write fence, so it is a policy change and not
+  ## a tool call: the model may propose it (`session {roots: ...}`), but a
+  ## human answers. Same transport, same routing and same key answers as a
+  ## tool approval — one modal mechanism, no second prompt path.
+  ##
+  ## `tool` is `roots` so a client can tell this from a tool gate; `purpose`
+  ## names the operation, and `args` carries the paths under the names they
+  ## were asked for so the human sees exactly what would be added or removed.
+  ## Denied, unanswered or unreachable → false: the previous set stays.
+  if a == nil: return false
+  if getEnv("NIF_AUTO_APPROVE") == "1": return true
+  # A human who pressed "always" on a roots prompt recorded it per conversation
+  # under the tool name "roots" (the same record any tool gate consults), so honor
+  # it here. This is an EXPLICIT human decision about root changes, never the
+  # conversation's blanket /approvals auto: a fence widening is not a tool call.
+  if a.checkAuto != nil and sessionId.len > 0 and
+      a.checkAuto(sessionId, "roots"):
+    return true
+  var args = %*{}
+  if add.len > 0: args["add"] = %add
+  if remove.len > 0: args["remove"] = %remove
+  var payload = %*{"id": newId(), "tool": "roots",
+                   "purpose": "roots", "sessionId": sessionId,
+                   "args": args,
+                   "roots": %*{"add": %add, "remove": %remove,
+                                "current": %current}}
+  askHuman(a, payload, a.timeoutMs)
+
 proc defaultApprovalMode*(): string =
   ## The instance's DEFAULT gate mode (NIF_APPROVALS_DEFAULT): "auto" for a
   ## resident instance nobody watches (a remote harness reached over

@@ -81,7 +81,7 @@ type
     adviseStream*: AdviseStream        ## turn-bound advisory queue (runners only)
     activeTurn*: ActiveTurn            ## live turn identity (set by runTurn)
     sessionAllowlist*: ref seq[string] ## frozen per-session tool allowlist
-    liveControls*: proc(args: JsonNode): JsonNode
+    liveControls*: proc(args: JsonNode, caller: string): JsonNode
       ## Runner-side hook: apply a `session` call that carries ONLY live
       ## conversation controls (model, thinking, roots, …) while a turn is
       ## running. Returns nil when the call is not eligible (the pump then
@@ -2443,7 +2443,7 @@ proc pumpBusyCall*(ct: CoreTools) =
     if ct.liveControls != nil:
       var applied: JsonNode = nil
       try:
-        applied = ct.liveControls(env.args)
+        applied = ct.liveControls(env.args, env.caller)
       except CatchableError as e:
         ct.nc.publish(reply, errorEnvelope(env.id, "boom",
           "cannot apply the control mid-turn: " & e.msg).encode())
