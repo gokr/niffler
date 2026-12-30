@@ -312,9 +312,9 @@ whole run, and a call cannot outlive it.
 - **Concurrent where it counts, sequential otherwise.** Plain `callTool`
   runs one after another. `batch(...)` runs up to 16 independent calls with
   4 on the bus at once — a fan-out over N independent reads takes roughly
-  the slowest call, not the sum. Items in one component still serialize at
-  that component (components are single-threaded); a failing item never
-  aborts the others.
+  the slowest call, not the sum. Items in one component run on that
+  component's single pump thread (no parallelism, though a waiting handler
+  serves queued calls re-entrantly); a failing item never aborts the others.
 - **One approval per program** (per digest for repeat runs). Nested calls
   that need their own approval — e.g. `agent_run` — still ask.
 - **Progress is not chat.** `logg()` lines surface in the activity stream
