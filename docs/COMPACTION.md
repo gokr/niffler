@@ -87,12 +87,16 @@ than handing the human a manual step:
    exactly the estimate that let the request go out.
 3. **Whose budget is over the line?** If the prompt fits and only the requested
    completion budget did not, ask for a shorter reply and keep every message
-   (`reserve:clamped`). `chat {maxTokens}` only ever lowers the provider
-   default, so this cannot widen anything.
+   (`reserve:clamped`), leaving a margin below the ceiling (`window/128 + 512`)
+   so estimator drift cannot land the sum exactly on it. `chat {maxTokens}`
+   only ever lowers the provider default, so this cannot widen anything.
 4. **Otherwise the prompt must come down**, and the ordinary ladder runs
    (`runOverflowFallback`: derivable stub → compaction → trim), re-measuring
    against the ceiling the refusal named and retrying the same logical request
-   once.
+   — up to two attempts. A repeat refusal that carries no provider count
+   proves the local estimate under-counts: the second attempt raises the
+   calibration offset by that under-count (`calib:refusal`) before re-measuring
+   every rung.
 
 The terminal error therefore means what it says: the prompt itself is over what
 the provider accepts even after prune, compaction and trim. A refusal is never
@@ -114,11 +118,17 @@ implementations; the interchangeability and crash matrices are part of
 `make test-server`). So "Niffler does not summarize" is right only as a
 *configuration*, never as an architectural fact.
 
-Overflow recovery is separate: a provider-reported `context-overflow` gets
-exactly **one** receipt-backed attempt (`contextreceipt`, written before it is
-spent), and a second overflow is terminal — never an unbounded retry loop. If a
+Overflow recovery is separate: a provider-reported `context-overflow` gets up
+to **two** receipt-backed attempts (`contextreceipt`, written before each is
+spent), and a third overflow is terminal — never an unbounded retry loop. If a
 durable prune succeeded and the summarizer failed, the prune is kept and the
 retry uses it.
+
+A compaction summary that is cut off at the output cap (`finish_reason:
+"length"`) is retried once with a doubled cap — bounded by the runner's
+`maxTotalOutputTokens` budget when it sent one — and `reasoning_effort: "low"`,
+because a reasoning model can spend the cap on thinking before writing the
+checkpoint. Only a second truncation declines `summary-output-truncated`.
 
 ## 4. Recall: one reference space
 

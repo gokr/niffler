@@ -1737,7 +1737,8 @@ decision and change nothing about it:
 - `advisories`: `[{kind, detail, line}]` — the tool's own pre-approval
   advisory findings, fetched from the `x-harness.advisory` tool the call's
   schema names, immediately before the request is published. Absent when
-  there is nothing to report.
+  there is nothing to report. A hook `ask` prompt is the human prompt for
+  that call too, so it carries the same `advisories` alongside `hookReason`.
 
 A client that renders neither still falls back to its generic
 tool + arguments prompt; a client that renders them (niffler-tui's modal
@@ -1813,9 +1814,10 @@ Gate semantics (the only enforcer is core dispatch):
 - `ask` routes into the existing approval transport (see [Approvals](#approvals)
   below) — a directed request to the turn's caller, the broadcast fallback,
   the same timeout, and deny-when-no-human-is-reachable. The hook's reason
-  rides the request as `hookReason`. A hook ask never yields a second prompt
-  for the same call: a grant is remembered for that tool+args digest and the
-  ordinary approval check consumes it once;
+  rides the request as `hookReason`, and the call's pre-approval advisory
+  findings ride it as `advisories` (see [Approvals](#approvals)). A hook ask
+  never yields a second prompt for the same call: a grant is remembered for
+  that tool+args digest and the ordinary approval check consumes it once;
 - `allow` changes nothing: `x-harness.approval: "always"` still asks, and
   `NIF_AUTO_APPROVE=1` skips the prompt but not a hook `deny`.
 
@@ -2301,7 +2303,8 @@ keys:
 
 - `advisory`: the name of a **hidden tool on the same component** core asks
   for pre-approval findings about a gated call. When a tool carrying this key
-  is about to reach the human approval gate, core calls the named tool over
+  is about to reach the human approval gate — including a hook `ask` prompt —
+  core calls the named tool over
   `svc.<component>.call` with `{tool, args}` and rides the reply's
   `findings: [{kind, detail, line}]` on the approval request as `advisories`
   (see [Approvals](#approvals)). It is the same vocabulary and the same

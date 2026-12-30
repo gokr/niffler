@@ -194,8 +194,8 @@ harnesses — plus [MANUAL.md](MANUAL.md) "Context window" and the design record
   stale — none of which silently degrades to lossy trim.
 - Durable context projection with generations and a trim watermark honored on
   every resume path; durable omission notices naming the dropped span.
-- Provider-overflow recovery with a one-shot request-scoped receipt and
-  fail-closed irreducible candidates.
+- Provider-overflow recovery with a bounded two-attempt, receipt-backed
+  request-scoped flow and fail-closed irreducible candidates.
 - LLM retry policy: transient, stream and connect retries with exponential
   backoff, `retry-after` honoring and clamping, fail-fast auth/quota/bad
   request; retries announced on the bus.

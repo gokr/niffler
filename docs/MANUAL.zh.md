@@ -340,7 +340,7 @@ Niffler 没有单一配置文件。环境用于启动决策，存储文档和会
 | `NIF_CTX_RESERVE` | 上下文准入保留的输出 token；默认为模型解析的目录输出上限，未知时为 `16384`；`0` 禁用保留 | 目录输出上限 |
 | `NIF_COMPACTION_TOOL` | 运行器选择的契约 v1 候选工具；空禁用摘要但不禁用 prune/trim/错误准入 | `compaction_propose` |
 | `NIF_COMPACTION_TIMEOUT_MS` | 整个候选调用截止时间，钳制到 5000–600000 毫秒；运行器将其作为分派界限（`budget.timeoutMs`）传递，候选工具自身的 `x-harness.timeoutMs` 是同样的 600000 上限，因此直到钳制值的配置才是运行器实际等待的（高于钳制的值仍只延长组件的辅助调用截止时间——运行器先放弃，快照等待 600 秒清扫） | `90000` |
-| `NIF_COMPACTION_MAX_LLM_CALLS` | 授予一次尝试的辅助摘要调用预算，钳制到 1–16；报告调用次数超过授予的候选被拒绝为无效，授予的数量缩放请求的 `maxTotalInputTokens`/`maxTotalOutputTokens`。随附的 `compaction` 组件始终恰好进行一次辅助调用并报告 `llmCalls: 1`——该预算是为迭代的摘要器准备的 | `4` |
+| `NIF_COMPACTION_MAX_LLM_CALLS` | 授予一次尝试的辅助摘要调用预算，钳制到 1–16；报告调用次数超过授予的候选被拒绝为无效，授予的数量缩放请求的 `maxTotalInputTokens`/`maxTotalOutputTokens`。随附的 `compaction` 组件进行一次辅助调用，并在摘要被输出上限截断时以加倍的输出上限和 `reasoning_effort: "low"` 再重试一次，报告实际的 `llmCalls` 数量——该预算是为迭代的摘要器准备的 | `4` |
 | `NIF_COMPACTION_MAX_SUMMARY_TOKENS` | 每次调用检查点输出上限，钳制到 128–32768，随附组件下限为 128 | `4096` |
 | `NIF_OBSERVE_RING` | observe 全局环中保留的消息数；接受范围 1–10000，超出则组件以非零退出 | `2000` |
 | `NIF_OBSERVE_RING_BYTES` | 全局环中保留的近似线上字节数；接受范围 65536–104857600 | `16777216` |
@@ -750,7 +750,7 @@ true`，加上窗口——否则上下文仪表会一直显示
 和 `generation`，或者报告 `compacted: false` 以及精确的拒绝/失败
 原因（例如 `no permitted cut exists yet`、`input-budget-exceeded`、
 `summary-output-truncated`、无效的候选详情，或压缩器不可用）。
-拒绝绝不会静默回退到有损裁剪。
+摘要被输出上限截断时，会以加倍的上限（受运行器的总输出预算约束）和低推理强度重试一次，之后才拒绝为 `summary-output-truncated`。拒绝绝不会静默回退到有损裁剪。
 
 重要的区别：这些限制是*你的*，因此它们可以协商；
 作业范围的预算（`maxRounds`/`maxCalls`/`maxTokens`，`agent`
@@ -865,7 +865,7 @@ Core 会监视对话使用了模型上下文窗口的多少，并以*简单直�
 - 只有当边界能解析到规范历史时，它才会被提供给压缩器。起始于省略通知的覆盖跨度（有损裁剪留下的投影）会将其 `covered.from` 解析为该检查点实际吸收的第一个规范条目；完全没有规范覆盖的跨度绝不会被提供。因此，在压缩之前就裁剪过的对话仍然可以提交检查点——以前不能，而且拒绝是静默的，所以阶梯一代又一代地裁剪。
 - 规范 `message` 文档是不可变的且仅追加。修剪和压缩只更改提供方投影；重启的运行器会验证并重新加载持久检查点加上保留的规范尾部，而 `context_recall` 解析 canonical/spill/current-checkpoint 引用；`checkpoint` 引用返回投影的结构化检查点及其 `generation`（不是分页文本），忽略 `mode`/`offset`/`limit`，并且当它命名一个已被取代的 generation 时会被拒绝——该状态已被吸收到当前检查点中，而当前检查点才是要读取的那个——并且其 `mode: search` 会 grep 对话的整个规范 `message` 历史——每条消息，包括修剪或压缩丢弃的跨度，其中没有通知会命名单个引用（搜索只读取 `message` 文档；spill 正文和检查点从不被搜索，它们的引用会解析它们）。缺失或损坏的投影引用会显式失败，而不是静默重放一个过大的跨度。
 - `context_recall {ref?, mode?, query?, session?, role?, offset?, limit?}` 是这些通知背后的解析器：`ref` 是一个 `{source, id}` 对象或它们的数组（`source` 是 `canonical`、`spill` 或 `checkpoint`），`mode: full`（默认）在每文档 256 KB 上限下用 `offset`/`limit` 分页一个文档，`mode: match` 对一个文档的行进行 grep——仅受 `limit` 行数限制，没有字节上限，因此匹配一个巨大单行结果的查询会完整返回该行——而 `mode: search` 在对话中 grep 提及 `query` 的消息（`role` 过滤它们；`session` 选择要搜索的对话——会话租借的调用只能命名它自己的对话，因此运行器调用无法读取另一个对话的历史，而直接总线调用者保持不受限制的访问），并返回有界的一行命中，其 `id` 随后可以作为 `canonical` 引用读回。默认值：2000 行，50 个匹配，20 个命中；该工具是按需的且为读效果，并且它被 `runner` 豁免，因此子代理始终可以到达它。
-- 提供方报告的 `context-overflow` 恰好获得一次有回执支持的恢复尝试。相同的 prune → compactor → trim 顺序会被重新测量；第二次溢出是终局的，绝不是无界重试循环。当容量未知且拒绝不携带可解析的窗口时，该尝试会盲目缩减（无损修剪，然后裁剪到最新请求），并且只有在候选确实缩小时才会发出重试——不可缩减的候选会终局结束，而不是重新发送被拒绝的内容。适配器将提供方溢出措辞（包括某些主机返回的裸 `"Context limit exceeded"` 正文）规范化为稳定的 `context-overflow` 前缀；运行器的分类器将原始措辞作为回退携带。
+- 提供方报告的 `context-overflow` 每个逻辑请求最多获得两次有回执支持的恢复尝试。相同的 prune → compactor → trim 顺序会被重新测量；第三次溢出是终局的，绝不是无界重试循环。第一次尝试采用拒绝所命名的窗口与提示 token 数，并在上限之下留出余量（`window/128 + 512`）来钳制回复预算。不携带提供方计数的再次拒绝证明本地估算偏低：第二次尝试按该低估量提高校准偏移，并以提供方的尺度重新测量每一级，而不是重发几乎相同的提示。当容量未知且拒绝不携带可解析的窗口时，每次尝试会盲目缩减（无损修剪，然后裁剪到最新请求），并且只有在候选确实缩小时才会发出重试——不可缩减的候选会终局结束，而不是重新发送被拒绝的内容。适配器将提供方溢出措辞（包括某些主机返回的裸 `"Context limit exceeded"` 正文）规范化为稳定的 `context-overflow` 前缀；运行器的分类器将原始措辞作为回退携带。
 - 有损裁剪是**持久的**：它在对话头中记录其裁剪到的规范 seqNo（`trimThrough`），**每一条**恢复路径都会遵守它（普通路径与投影路径），因此重启会重建裁剪后的投影，而不是在计量器恢复裁剪后用量时重新膨胀完整的裁剪前上下文。这也覆盖在检查点提交**之后**才发生的裁剪：投影的 `retained` 列表只是提交时的尾部，因此恢复会丢弃水位线及以下的每个 retained 引用（规范历史仍为 `context_recall` 保留它们）并在原处重新插入省略通知。被丢弃的轮次保留在规范历史中供 `context_recall` 使用，并且省略通知是持久的：恢复的运行器重建裁剪后的投影并重新插入通知（范围诚实——它命名第一个保留 seq 以下的规范跨度，而不是实时运行的确切 `coveredFrom`/`coveredTo` 对），因此重启会保留一个指向投影所丢弃内容的可见指针。`mode: search` 是回到裁剪历史的方式——通知不携带 recall 引用，因为整轮丢弃覆盖许多消息。
 
 - 修剪步骤是字节精确且无模型的：超过 8192 字节的工具结果会被重写为其前 4096 字节、一个 `[tool result middle pruned: N bytes omitted — recall the original with context_recall {"ref": {"source": "spill", "id": "<convId>:<seq>"}}]` 标记，以及其最后 1024 字节——绝不两次，并且当结果不会缩小时绝不进行。同一步骤会墓碑化过往轮次的 reasoning：除最后一条外，每条助手消息的 `reasoning` 都被替换为一行命名其规范 recall 引用的 `[thinking omitted — …]` 存根（`context_recall` 仍能取回原始内容），因为提供方会在重放时丢弃过往轮次的 reasoning，而计量器却将其计入；最后一条助手轮次保留其 reasoning 以供工具循环续接。标记的 `source` 恰好在结果由 spill 支持且提升的文档被重新验证时为 `spill`，否则为 `canonical`，并且其 `id` 是通知引用的规范 seqNo，因此可以直接传回 `context_recall`。这三个数字是常量，不是配置。`context_recall` 本身是按需的，不是隐藏的：`discover` 列出它，`invoke` 接受它，裸名称仍然会分派，但用 `tools` 允许列表冻结的对话会像拒绝该列表之外的任何工具一样拒绝它——这是修剪或 spill 通知的指令无法被遵循的唯一情况。
@@ -1432,7 +1432,7 @@ bridge announces mcp_<server>_<tool> schemas  ──►  catalog ──► disco
 
 因此，添加 MCP 服务器按设计需要两次审批：一次针对
 
-**批准前的建议性发现（`x-harness.advisory`）。** 上述建议性内容检查在人类做决定的那一刻最有价值，而那一刻就是批准提示。因此受门控的工具会在自己的组件上指定一个隐藏的建议工具（`x-harness.advisory: "skill_advisories"` / `"mcp_advisories"`）；当 core 即将把该调用交给人类时，它会询问该工具一次（受 `NIF_ADVISORY_TIMEOUT_MS` 约束，默认 3000），并把发现作为 `advisories: [{kind, detail, line}]` 携带在批准请求上。niffler-tui 的模态框会在参数**之前**渲染一个截断的 `! advisory: <kind> — <detail>` 块（5 行，溢出会被指明），tty 提示打印同样的行。该读取是尽力而为的（工具缺失、组件不可达、超时或回复格式错误都是沉默，绝不是拒绝）；当调用不会到达人类时（自动批准、任务策略、`NIF_AUTO_APPROVE`）会被跳过；它只是上下文——绝不能授权或拒绝。
+**批准前的建议性发现（`x-harness.advisory`）。** 上述建议性内容检查在人类做决定的那一刻最有价值，而那一刻就是批准提示。因此受门控的工具会在自己的组件上指定一个隐藏的建议工具（`x-harness.advisory: "skill_advisories"` / `"mcp_advisories"`）；当 core 即将把该调用交给人类时，它会询问该工具一次（受 `NIF_ADVISORY_TIMEOUT_MS` 约束，默认 3000），并把发现作为 `advisories: [{kind, detail, line}]` 携带在批准请求上。niffler-tui 的模态框会在参数**之前**渲染一个截断的 `! advisory: <kind> — <detail>` 块（5 行，溢出会被指明），tty 提示打印同样的行。该读取是尽力而为的（工具缺失、组件不可达、超时或回复格式错误都是沉默，绝不是拒绝）；当调用不会到达人类时（自动批准、任务策略、`NIF_AUTO_APPROVE`）会被跳过；它只是上下文——绝不能授权或拒绝。hook `ask`（将调用路由到同一批准传输的 hook 裁决）本身也是该调用的人工提示，因此它同样在 `hookReason` 之外携带建议性发现。
 
 **`mcp_add`/`mcp_edit` 上的建议性检查**从不拒绝，也从不改变已存储的配置：发现会携带在结果的 `warnings` 数组以及其 `text` 的开头一行中。两个来源：被探测契约的工具和提示描述（`invisible-unicode`、`shell-bootstrap`、`credential-path`、`hook-config`——与 skills 组件相同的词汇和相同的 `sdk/niffler/skillcheck.nim` 规则），以及针对 `npx`/`uvx` 包规格的建议性注册表查询（404 时为 `package-not-found`，低于 `packageMinAgeDays` 时为 `package-new`，载荷不足 1 KiB 时为 `package-stub`，npm 版本声明了 `preinstall`/`install`/`postinstall` 时为 `package-install-scripts`——即 postinstall 窃取器的形态）。查询在探测之前对每个规格运行一次（探测才会下载包），超时很短，任何失败都静默。当探测本身失败（包不存在）时，建议行会被前置到 `error` 文本，因为那是调用方唯一能看到的文本。桥还会在发布每个工具和提示描述之前剥离不可见字符（并记录一行 `warn` 指明移除了什么），这样人类读的目录和模型读的 token 不会不一致；存储记录保留原文。这两条规则在 `mcp.packages` 域中有配置（`packageCheck`、`packageMinAgeDays`、`packageCheckTimeoutMs`），非 `npx`/`uvx` 命令跳过查询（本地脚本不是注册表包），可用 `NIF_MCP_NPM_REGISTRY` / `NIF_MCP_PYPI_REGISTRY` 指向测试注册表。
 

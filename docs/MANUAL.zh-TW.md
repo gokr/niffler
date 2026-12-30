@@ -346,7 +346,7 @@ Niffler 沒有單一設定檔。環境用於啟動決策，儲存文件與對話
 | `NIF_CTX_RESERVE` | context 准入所保留的輸出 token；預設為模型解析出的目錄輸出上限，未知時為 `16384`；`0` 停用保留 | catalog output cap |
 | `NIF_COMPACTION_TOOL` | runner 選定的 contract-v1 候選工具；空值停用摘要，但不影響 prune/trim/錯誤准入 | `compaction_propose` |
 | `NIF_COMPACTION_TIMEOUT_MS` | 整個候選呼叫的期限，限制在 5000–600000 ms；runner 將它作為 dispatch 界限（`budget.timeoutMs`）傳遞，而候選工具自身的 `x-harness.timeoutMs` 是同樣的 600000 上限，因此最高到此限制的配置才是 runner 實際等待的（高於限制的值仍只會延長元件的輔助呼叫期限——runner 先放棄，而快照等待 600 秒的掃掠） | `90000` |
-| `NIF_COMPACTION_MAX_LLM_CALLS` | 授予單次嘗試的輔助摘要呼叫預算，限制在 1–16；候選回報的呼叫數多於授予數時會被視為無效而拒絕，且授予數會縮放請求的 `maxTotalInputTokens`/`maxTotalOutputTokens`。隨附的 `compaction` 元件總是恰好進行一次輔助呼叫並回報 `llmCalls: 1`——此預算是給會迭代的摘要器用的 | `4` |
+| `NIF_COMPACTION_MAX_LLM_CALLS` | 授予單次嘗試的輔助摘要呼叫預算，限制在 1–16；候選回報的呼叫數多於授予數時會被視為無效而拒絕，且授予數會縮放請求的 `maxTotalInputTokens`/`maxTotalOutputTokens`。隨附的 `compaction` 元件進行一次輔助呼叫，並在摘要被輸出上限截斷時以加倍的輸出上限和 `reasoning_effort: "low"` 再重試一次，回報實際的 `llmCalls` 數量——此預算是給會迭代的摘要器用的 | `4` |
 | `NIF_COMPACTION_MAX_SUMMARY_TOKENS` | 每次呼叫的 checkpoint 輸出上限，限制在 128–32768，且隨附元件以 128 為下限 | `4096` |
 | `NIF_OBSERVE_RING` | observe 全域環中保留的訊息數；接受範圍 1–10000，超出時元件以非零值結束 | `2000` |
 | `NIF_OBSERVE_RING_BYTES` | 全域環中保留的近似 wire 位元組數；接受範圍 65536–104857600 | `16777216` |
@@ -717,7 +717,7 @@ session 呼叫設定（Web UI 將它們公開為 `/approvals`、`/limit` 和 `/c
   `generation`，或報告 `compacted: false` 及精確的拒絕/失敗原因（例如
   `no permitted cut exists yet`、`input-budget-exceeded`、
   `summary-output-truncated`、無效的候選詳細資料，或無法使用的壓縮器）。
-  拒絕永遠不會靜默回退到有損修剪。
+  摘要被輸出上限截斷時，會以加倍的上限（受 runner 的總輸出預算約束）和低推理強度重試一次，之後才拒絕為 `summary-output-truncated`。拒絕永遠不會靜默回退到有損修剪。
 
 重要的區別：這些限制是*你的*，因此它們可以協商；工作範圍的預算
 （`maxRounds`/`maxCalls`/`maxTokens`，`agent` 元件會將其凍結到子代理的會話中，
@@ -867,9 +867,9 @@ Core 會監看一段會話使用了模型 context window 的多少，並以*極�
   之後可作為 `canonical`
   ref 讀回。預設值：2000 行、50 個符合、20 個命中；該工具為隨選且
   讀取效應，且它為 `runner` 豁免，因此 subagents 永遠能觸及它。
-- provider 回報的 `context-overflow` 恰好獲得一次有收據背書的復原嘗試。相同的 prune → compactor → trim 順序會重新測量；
-  第二次溢出即為終止，絕不是無界的重試迴圈。當
-  容量未知且拒絕未攜帶可解析的 window 時，該
+- provider 回報的 `context-overflow` 每個邏輯請求最多獲得兩次有收據背書的復原嘗試。相同的 prune → compactor → trim 順序會重新測量；
+  第三次溢出即為終止，絕不是無界的重試迴圈。第一次嘗試採用拒絕所命名的視窗與提示 token 數，並在上限之下留出餘量（`window/128 + 512`）來夾限回覆預算。不攜帶 provider 計數的再次拒絕證明本機估算偏低：第二次嘗試依該低估量提高校正偏移，並以 provider 的尺度重新測量每一級，而非重送幾乎相同的提示。當
+  容量未知且拒絕未攜帶可解析的 window 時，每次
   嘗試會盲目縮減（無損剪除，然後修剪至最新請求），
   且只有在候選確實縮小時才會送出重試——一個
   不可縮減的候選會終止，而非重送被拒絕的內容。轉接器會將 provider 溢出的措辭（包括某些主機回傳的裸 `"Context limit exceeded"` 主體）正規化為
@@ -1614,7 +1614,7 @@ manager 擁有除了快取以外的每一個欄位：當伺服器漂移時，bri
 伺服器自身的工具只有在它的 bridge 已 spawn 之後才會出現在目錄中——就在 `mcp_add` 之後，或在開機時從還原的元件記錄而來。
 
 
-**核准前的建議性發現（`x-harness.advisory`）。** 上述建議性內容檢查在人類做決定的那一刻最有價值，而那一刻就是核准提示。因此受閘門管制的工具會在自己的元件上指定一個隱藏的建議工具（`x-harness.advisory: "skill_advisories"` / `"mcp_advisories"`）；當 core 即將把該呼叫交給人類時，它會詢問該工具一次（受 `NIF_ADVISORY_TIMEOUT_MS` 約束，預設 3000），並把發現作為 `advisories: [{kind, detail, line}]` 攜帶在核准請求上。niffler-tui 的對話框會在引數**之前**渲染一個截斷的 `! advisory: <kind> — <detail>` 區塊（5 列，溢出會被指明），tty 提示列印同樣的行。該讀取是盡力而為的（工具缺失、元件不可達、逾時或回覆格式錯誤都是沉默，絕不是拒絕）；當呼叫不會到達人類時（自動核准、任務策略、`NIF_AUTO_APPROVE`）會被跳過；它只是上下文——絕不能授權或拒絕。
+**核准前的建議性發現（`x-harness.advisory`）。** 上述建議性內容檢查在人類做決定的那一刻最有價值，而那一刻就是核准提示。因此受閘門管制的工具會在自己的元件上指定一個隱藏的建議工具（`x-harness.advisory: "skill_advisories"` / `"mcp_advisories"`）；當 core 即將把該呼叫交給人類時，它會詢問該工具一次（受 `NIF_ADVISORY_TIMEOUT_MS` 約束，預設 3000），並把發現作為 `advisories: [{kind, detail, line}]` 攜帶在核准請求上。niffler-tui 的對話框會在引數**之前**渲染一個截斷的 `! advisory: <kind> — <detail>` 區塊（5 列，溢出會被指明），tty 提示列印同樣的行。該讀取是盡力而為的（工具缺失、元件不可達、逾時或回覆格式錯誤都是沉默，絕不是拒絕）；當呼叫不會到達人類時（自動核准、任務策略、`NIF_AUTO_APPROVE`）會被跳過；它只是上下文——絕不能授權或拒絕。hook `ask`（將呼叫路由至同一核准傳輸的 hook 裁決）本身也是該呼叫的人類提示，因此它同樣在 `hookReason` 之外攜帶建議性發現。
 
 **`mcp_add`/`mcp_edit` 上的建議性檢查**從不拒絕，也從不改變已儲存的設定：發現會攜帶在結果的 `warnings` 陣列以及其 `text` 的開頭一行中。兩個來源：被探測契約的工具與提示描述（`invisible-unicode`、`shell-bootstrap`、`credential-path`、`hook-config`——與 skills 元件相同的詞彙與相同的 `sdk/niffler/skillcheck.nim` 規則），以及針對 `npx`/`uvx` 套件規格的建議性 registry 查詢（404 時為 `package-not-found`，低於 `packageMinAgeDays` 時為 `package-new`，載荷不足 1 KiB 時為 `package-stub`，npm 版本宣告了 `preinstall`/`install`/`postinstall` 時為 `package-install-scripts`——即 postinstall 竊取器的形態）。查詢在探測之前對每個規格執行一次（探測才會下載套件），逾時很短，任何失敗都靜默。當探測本身失敗（套件不存在）時，建議行會前置到 `error` 文字，因為那是呼叫方唯一能看到的文字。橋也會在公布每個工具與提示描述之前剝除不可見字元（並記錄一行 `warn` 指明移除了什麼），這樣人類讀的目錄與模型讀的 token 不會不一致；儲存記錄保留原文。這兩條規則在 `mcp.packages` 域中有設定（`packageCheck`、`packageMinAgeDays`、`packageCheckTimeoutMs`），非 `npx`/`uvx` 命令跳過查詢（本機腳本不是 registry 套件），可用 `NIF_MCP_NPM_REGISTRY` / `NIF_MCP_PYPI_REGISTRY` 指向測試 registry。
 
