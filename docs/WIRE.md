@@ -771,6 +771,12 @@ a fresh runner resumes the conversation on the next call. A malformed call
 envelope on the runner subject gets a `bad-envelope` reply (the envelope id
 salvaged when the payload is JSON) and the runner keeps serving.
 
+A runner with no session call for `NIF_RUNNER_IDLE_S` (default 600 s) enters
+a short retirement grace (`min(idle, 0.5 s)`): it keeps serving, then flushes
+and drains anything the server already queued on its subscription before it
+unsubscribes, flushes the UNSUB, and publishes `reg.depart` last. A call
+served during the grace resets the idle clock.
+
 Session subjects (the runner emits during a turn as
 `ev.session.<sessionId>.<kind>` — one subject hierarchy per conversation,
 so a client watching one conversation subscribes `ev.session.<id>.>` and
