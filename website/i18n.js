@@ -76,7 +76,7 @@
       "f.fab.h": "Programmable tool calling",
       "f.fab.p": "<code>fabric</code> compiles a guest program: a dozen tool calls become one native loop, with budgets and approvals intact.",
       "f.proj.h": "Compaction as a projection",
-      "f.proj.p": "Context pressure walks a visible ladder: prune, then a replaceable compactor, then elision, then a last-resort trim. Nothing degrades silently — and everything dropped stays <em>recallable</em>. A durable <code>goal</code> record keeps the objective in your own words; after a trim or compaction it is re-stated verbatim, so a summary cites the goal instead of paraphrasing it. A trim or compaction also queues one bounded memory review, so the model can save what was just learned — and saving nothing is a normal answer.",
+      "f.proj.p": "Context pressure walks a visible ladder: prune, then a replaceable compactor, then elision, then a last-resort trim. Nothing degrades silently — and everything dropped stays <em>recallable</em>. A durable <code>goal</code> record keeps the objective in your own words; after a trim or compaction it is re-stated verbatim, so a summary cites the goal instead of paraphrasing it. A trim or compaction also queues one bounded memory review, so the model can save what was just learned — and saving nothing is a normal answer. A provider overflow refusal re-calibrates the token estimate to the measured under-count and retries with a reply-budget margin below the ceiling — bounded, never a loop; a truncated compaction summary is retried once with a doubled output cap and lower reasoning effort.",
       "f.conv.h": "One conversation = one process",
       "f.conv.p": "Each conversation is its own process: they run truly in parallel, and a dead runner loses only its in-flight turn.",
       "f.lang.h": "Any language",
@@ -88,7 +88,7 @@
       "ed.prov.h": "Providers, no JSON",
       "ed.prov.p": "Add a backend with one call and hop with <code>/model</code> and <code>/effort</code> — no config files to hand-edit. OpenAI-compatible, Anthropic and Codex lanes, or log in with your ChatGPT/Claude <em>subscription</em> over OAuth. Pins are per-conversation. A provider can name a separate <code>embedModel</code>, so chat and embeddings can live on different backends.",
       "ed.mcp.h": "MCP in, tools out",
-      "ed.mcp.p": "Register any MCP server once (stdio, http or sse): a supervised bridge process per server announces its tools and prompts as <em>ordinary catalog tools</em> — same discovery, same approval gate, same call path.",
+      "ed.mcp.p": "Register any MCP server once (stdio, http or sse): a supervised bridge process per server announces its tools and prompts as <em>ordinary catalog tools</em> — same discovery, same approval gate, same call path. Adding or editing one inspects the probed tool and prompt descriptions (invisible unicode, shell bootstraps, credential paths, hook config) and looks up <code>npx</code>/<code>uvx</code> packages (not found, new, stub, install scripts) — warnings only, shown before the approval prompt.",
       "ed.lsp.h": "LSP for your language",
       "ed.lsp.p": "Diagnostics, definitions, references, hover over real language servers: Go, Nim, TypeScript/JavaScript, Python, Rust, C/C++, Bash, Java, PHP, Ruby, C# ship configured. Yours missing? One entry in <code>servers.json</code> — the agent can add it itself.",
 
@@ -122,7 +122,7 @@
 
       "ed.lab3": "Trust &amp; safety",
       "ed.approvals.h": "Approvals everywhere",
-      "ed.approvals.p": "any gated caller, sub-agents included — routed to the human driving the turn; denied when none is reachable, with an opt-in per-conversation default for unattended instances",
+      "ed.approvals.p": "any gated caller, sub-agents included — routed to the human driving the turn; denied when none is reachable, with an opt-in per-conversation default for unattended instances; skill and MCP advisory findings ride the approval request ahead of the arguments — best-effort, context only, skipped when no human is consulted, and hook-ask prompts carry them too",
       "ed.hookpolicy.h": "Pre-tool policy hooks",
       "ed.hookpolicy.p": "a declarative preToolUse policy can deny, ask or allow a call before it runs — folded deny over ask over allow in core's dispatch gate, ahead of human approval; a deny returns a policy error, an ask reuses the approval channel, strict hooks fail closed, and a hook can never grant (opt-in via NIF_HOOKS_POLICY)",
       "ed.limits.h": "Sub-agent limits",
@@ -142,7 +142,7 @@
 
       "ed.lab4": "Ecosystem &amp; extension",
       "ed.skills.h": "Agent Skills",
-      "ed.skills.p": "SKILL.md skills: list, search, install and audit — interop with the wider skills ecosystem; a conversation remembers what it already loaded, so byte-identical repeats cost no second copy",
+      "ed.skills.p": "SKILL.md skills: list, search, install and audit — interop with the wider skills ecosystem; a conversation remembers what it already loaded, so byte-identical repeats cost no second copy; loading, reading or installing scans the skill text for invisible unicode, shell bootstraps, credential paths and hook config, reporting warnings without ever blocking — and install records the cloned commit",
       "ed.plugins.h": "Plugins",
       "ed.plugins.p": "GitHub packages cloned and built from source, approval-gated, manifest v1 or v2 recipes",
       "ed.sdks.h": "Three SDKs",
@@ -253,7 +253,7 @@
       "f.fab.h": "可编程的工具调用",
       "f.fab.p": "<code>fabric</code> 编译一段来宾程序：十几次工具调用变成一次原生循环，预算与审批依然生效。",
       "f.proj.h": "作为投影的压缩",
-      "f.proj.p": "上下文压力会走一条可见的阶梯：修剪，然后是可替换的压缩器，然后是省略，最后才是不迫已的裁剪。没有静默降级——被丢弃的一切仍然<em>可召回</em>。持久的 <code>goal</code> 记录以用户的原话保存目标；在裁剪或压缩后它会逐字重述，因此摘要引用目标而非改写它。裁剪或压缩还会排队一次有界的记忆复查，让模型保存刚学到的内容——而什么都不保存也是正常的答案。",
+      "f.proj.p": "上下文压力会走一条可见的阶梯：修剪，然后是可替换的压缩器，然后是省略，最后才是不迫已的裁剪。没有静默降级——被丢弃的一切仍然<em>可召回</em>。持久的 <code>goal</code> 记录以用户的原话保存目标；在裁剪或压缩后它会逐字重述，因此摘要引用目标而非改写它。裁剪或压缩还会排队一次有界的记忆复查，让模型保存刚学到的内容——而什么都不保存也是正常的答案。供应商以请求过大为由拒绝时，会把令牌估算按实测的低估量重新校准，并留出低于上限的回复预算余量后重试——有界，绝不循环；被截断的压缩摘要会以加倍的输出上限和更低的推理力度重试一次。",
       "f.conv.h": "一个对话 = 一个进程",
       "f.conv.p": "每个对话都是独立进程：真正并行，一个 runner 死亡只会丢掉它正在处理的那一轮。",
       "f.lang.h": "任何语言",
@@ -265,7 +265,7 @@
       "ed.prov.h": "供应商，无需 JSON",
       "ed.prov.p": "一次调用即可添加后端，用 <code>/model</code> 和 <code>/effort</code> 随时切换——不用手工编辑配置文件。OpenAI 兼容、Anthropic 与 Codex 通道，或者用你的 ChatGPT/Claude <em>订阅</em>通过 OAuth 登录。固定选择按对话保存。一个提供方可以指定单独的 <code>embedModel</code>，让对话与嵌入由不同后端提供。",
       "ed.mcp.h": "MCP 进，工具出",
-      "ed.mcp.p": "注册任意 MCP 服务器一次（stdio、http 或 sse）：每个服务器由一个受监管的桥接进程代言，其工具与提示词以<em>普通目录工具</em>的面貌出现——同样的发现方式、同样的审批门、同样的调用路径。",
+      "ed.mcp.p": "注册任意 MCP 服务器一次（stdio、http 或 sse）：每个服务器由一个受监管的桥接进程代言，其工具与提示词以<em>普通目录工具</em>的面貌出现——同样的发现方式、同样的审批门、同样的调用路径。添加或编辑时会检查探测到的工具与提示词描述（不可见 Unicode、shell 引导、凭据路径、钩子配置），并查询 <code>npx</code>/<code>uvx</code> 包（不存在、过新、桩包、安装脚本）——仅作警告，在审批提示之前显示。",
       "ed.lsp.h": "属于你语言的 LSP",
       "ed.lsp.p": "诊断、定义、引用、悬停，全都来自真正的语言服务器：Go、Nim、TypeScript/JavaScript、Python、Rust、C/C++、Bash、Java、PHP、Ruby、C# 开箱即配。缺你的语言？往 <code>servers.json</code> 加一条——智能体自己也能加。",
 
@@ -299,7 +299,7 @@
 
       "ed.lab3": "信任与安全",
       "ed.approvals.h": "处处有审批",
-      "ed.approvals.p": "任何受限调用方、包括子智能体——转给驱动本轮的人类；没有人可应答时默认拒绝，无人值守的常驻实例可选择按对话启用默认值",
+      "ed.approvals.p": "任何受限调用方、包括子智能体——转给驱动本轮的人类；没有人可应答时默认拒绝，无人值守的常驻实例可选择按对话启用默认值；技能与 MCP 的建议性发现会随审批请求在参数之前送达——尽力而为、仅供参考，不会咨询人类时跳过，钩子询问提示也会携带它们",
       "ed.hookpolicy.h": "工具调用前策略钩子",
       "ed.hookpolicy.p": "声明式 preToolUse 策略可在调用运行前拒绝、询问或允许——在核心调度门中按拒绝优先于询问、询问优先于允许折叠，先于人工审批；拒绝返回策略错误，询问复用审批通道，严格钩子出错时按拒绝处理，且钩子永远不能授权（通过 NIF_HOOKS_POLICY 选用）",
       "ed.limits.h": "子智能体限额",
@@ -319,7 +319,7 @@
 
       "ed.lab4": "生态与扩展",
       "ed.skills.h": "Agent Skills",
-      "ed.skills.p": "SKILL.md 技能：列出、搜索、安装、审计——与更广泛的技术能生态互通；对话会记住已经加载的内容，字节完全相同的重复加载不会再占用一份正文",
+      "ed.skills.p": "SKILL.md 技能：列出、搜索、安装、审计——与更广泛的技术能生态互通；对话会记住已经加载的内容，字节完全相同的重复加载不会再占用一份正文；加载、读取或安装时会扫描技能文本中的不可见 Unicode、shell 引导、凭据路径与钩子配置，只报告警告而从不阻止——安装还会记录所克隆的 commit",
       "ed.plugins.h": "插件",
       "ed.plugins.p": "GitHub 包克隆后从源码构建、经审批门安装，manifest v1 或 v2 配方",
       "ed.sdks.h": "三套 SDK",
@@ -430,7 +430,7 @@
       "f.fab.h": "可程式的工具呼叫",
       "f.fab.p": "<code>fabric</code> 編譯一段來賓程式：十幾次工具呼叫變成一次原生迴圈，預算與審批依然生效。",
       "f.proj.h": "作為投影的壓縮",
-      "f.proj.p": "上下文壓力會走一條可見的階梯：修剪，然後是可替換的壓縮器，然後是省略，最後才是不迫已的裁剪。沒有靜默降級——被丟棄的一切仍然<em>可召回</em>。持久的 <code>goal</code> 記錄以使用者的原話保存目標；在裁剪或壓縮後它會逐字重述，因此摘要引用目標而非改寫它。修剪或壓縮還會排入一次有界的記憶複查，讓模型儲存剛學到的內容——而什麼都不儲存也是正常的答案。",
+      "f.proj.p": "上下文壓力會走一條可見的階梯：修剪，然後是可替換的壓縮器，然後是省略，最後才是不迫已的裁剪。沒有靜默降級——被丟棄的一切仍然<em>可召回</em>。持久的 <code>goal</code> 記錄以使用者的原話保存目標；在裁剪或壓縮後它會逐字重述，因此摘要引用目標而非改寫它。修剪或壓縮還會排入一次有界的記憶複查，讓模型儲存剛學到的內容——而什麼都不儲存也是正常的答案。供應商以請求過大為由拒絕時，會把令牌估算按實測的低估量重新校準，並留出低於上限的回覆預算餘量後重試——有界，絕不迴圈；被截斷的壓縮摘要會以加倍的輸出上限和更低的推理力度重試一次。",
       "f.conv.h": "一個對話 = 一個行程",
       "f.conv.p": "每個對話都是獨立行程：真正並行，一個 runner 死亡只會丟掉它正在處理的那一輪。",
       "f.lang.h": "任何語言",
@@ -442,7 +442,7 @@
       "ed.prov.h": "供應商，無需 JSON",
       "ed.prov.p": "一次呼叫即可新增後端，用 <code>/model</code> 和 <code>/effort</code> 隨時切換——不用手動編輯設定檔。OpenAI 相容、Anthropic 與 Codex 通道，或者用你的 ChatGPT/Claude<em>訂閱</em>透過 OAuth 登入。固定選擇按對話保存。一個提供者可以指定單獨的 <code>embedModel</code>，讓對話與嵌入由不同後端提供。",
       "ed.mcp.h": "MCP 進，工具出",
-      "ed.mcp.p": "註冊任一 MCP 伺服器一次（stdio、http 或 sse）：每個伺服器由一個受監管的橋接行程代言，其工具與提示詞以<em>普通目錄工具</em>的面貌出現——同樣的發現方式、同樣的審批門、同樣的呼叫路徑。",
+      "ed.mcp.p": "註冊任一 MCP 伺服器一次（stdio、http 或 sse）：每個伺服器由一個受監管的橋接行程代言，其工具與提示詞以<em>普通目錄工具</em>的面貌出現——同樣的發現方式、同樣的審批門、同樣的呼叫路徑。新增或編輯時會檢查探測到的工具與提示詞描述（不可見 Unicode、shell 引導、憑證路徑、鉤子設定），並查詢 <code>npx</code>/<code>uvx</code> 套件（不存在、過新、樁套件、安裝指令稿）——僅作警告，在審批提示之前顯示。",
       "ed.lsp.h": "屬於你語言的 LSP",
       "ed.lsp.p": "診斷、定義、引用、懸停，全都來自真正的語言伺服器：Go、Nim、TypeScript/JavaScript、Python、Rust、C/C++、Bash、Java、PHP、Ruby、C# 開箱即配。缺你的語言？往 <code>servers.json</code> 加一條——代理自己也能加。",
 
@@ -476,7 +476,7 @@
 
       "ed.lab3": "信任與安全",
       "ed.approvals.h": "處處有審批",
-      "ed.approvals.p": "任何受限呼叫方、包括子代理——轉給驅動本輪的人類；沒有人可應答時預設拒絕，無人值守的常駐實例可選擇按對話啟用預設值",
+      "ed.approvals.p": "任何受限呼叫方、包括子代理——轉給驅動本輪的人類；沒有人可應答時預設拒絕，無人值守的常駐實例可選擇按對話啟用預設值；技能與 MCP 的建議性發現會隨審批請求在參數之前送達——盡力而為、僅供參考，不會諮詢人類時跳過，鉤子詢問提示也會攜帶它們",
       "ed.hookpolicy.h": "工具呼叫前策略鉤子",
       "ed.hookpolicy.p": "宣告式 preToolUse 策略可在呼叫執行前拒絕、詢問或允許——在核心調度閘門中按拒絕優先於詢問、詢問優先於允許摺疊，先於人工審批；拒絕傳回策略錯誤，詢問沿用審批通道，嚴格鉤子出錯時按拒絕處理，且鉤子永遠不能授權（透過 NIF_HOOKS_POLICY 選用）",
       "ed.limits.h": "子代理限額",
@@ -496,7 +496,7 @@
 
       "ed.lab4": "生態與擴充",
       "ed.skills.h": "Agent Skills",
-      "ed.skills.p": "SKILL.md 技能：列出、搜尋、安裝、稽核——與更廣泛的技能生態互通；對話會記住已經載入的內容，位元組完全相同的重複載入不會再占用一份正文",
+      "ed.skills.p": "SKILL.md 技能：列出、搜尋、安裝、稽核——與更廣泛的技能生態互通；對話會記住已經載入的內容，位元組完全相同的重複載入不會再占用一份正文；載入、讀取或安裝時會掃描技能文字中的不可見 Unicode、shell 引導、憑證路徑與鉤子設定，只報告警告而從不阻止——安裝還會記錄所複製的 commit",
       "ed.plugins.h": "外掛",
       "ed.plugins.p": "GitHub 套件複製後從原始碼建置、經審批門安裝，manifest v1 或 v2 配方",
       "ed.sdks.h": "三套 SDK",
