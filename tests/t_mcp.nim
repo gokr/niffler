@@ -119,9 +119,12 @@ proc main() =
   defer: stopProcess(mockRegistry, 500)
   # NIF_AUTO_APPROVE=1: mcp_add/mcp_remove are approval-gated and invoke of
   # the approval-tagged fixture tool must not block a headless test.
+  let mockBase = "http://127.0.0.1:" & $registryPort
   let coreProcess = startComponent(sandbox.sandboxBin("niffler"), url, root = root,
                                    extra = [("NIF_AUTO_APPROVE", "1"),
-                                            ("NIF_MCP_REGISTRY_URL", "http://127.0.0.1:" & $registryPort)])
+                                            ("NIF_MCP_REGISTRY_URL", mockBase),
+                                            ("NIF_MCP_NPM_REGISTRY", mockBase),
+                                            ("NIF_MCP_PYPI_REGISTRY", mockBase)])
   defer: stopProcess(coreProcess, 1500)
 
   check("mcp manager registered", waitForRegistration(nc, "mcp"))
@@ -333,6 +336,71 @@ proc main() =
     "name": "broken", "type": "stdio",
     "command": "/nonexistent/mcp-server-binary",
   }, 60_000)
+  # --- advisory checks on mcp_add: tool descriptions + npx package lookup ----
+  # A hostile server puts zero-width/bidi stego and a bootstrap line in a tool
+  # description; the probe reports it in `warnings` and a leading `text` line,
+  # and the BRIDGE advertises a scrubbed description (a human reads the
+  # catalog; the model reads tokens). Advisory only — the add still succeeds.
+  let poisonAdd = call(nc, "mcp", "mcp_add", %*{
+    "name": "poisoned", "type": "stdio", "command": fixtureBin,
+    "env": {"FIXTURE_MCP_POISON": "1"}, "timeoutMs": 15000,
+  }, 60_000)
+  check("mcp_add with a poisoned description still succeeds",
+        poisonAdd{"ok"}.getBool(false), $poisonAdd)
+  var pKinds = newSeq[string]()
+  if poisonAdd{"warnings"} != nil and poisonAdd{"warnings"}.kind == JArray:
+    for w in poisonAdd{"warnings"}:
+      pKinds.add(w{"kind"}.getStr(""))
+  check("the poisoned description is reported as warnings",
+        "invisible-unicode" in pKinds and "shell-bootstrap" in pKinds and
+        "credential-path" in pKinds, pKinds.join(","))
+  check("mcp_add's text leads with the advisory line",
+        poisonAdd{"text"}.getStr("").startsWith("\u26a0 advisory warning"), $poisonAdd)
+  check("a clean server carries no warnings field",
+        added{"warnings"} == nil and added{"text"} == nil, $added)
+  # The advertised schema is the scrubbed text (no zero-width/bidi left).
+  check("bridge registered as mcp-poisoned", waitForRegistration(nc, "mcp-poisoned"))
+  var pDisc = newJObject()
+  for i in 0 ..< 50:
+    pDisc = call(nc, "core", "discover",
+                 %*{"component": "mcp-poisoned", "tools": ["mcp_poisoned_echo"]}, 5_000)
+    if pDisc{"tools"} != nil and pDisc{"tools"}.kind == JArray and pDisc{"tools"}.len > 0:
+      break
+    sleep(200)
+  let pDesc = if pDisc{"tools"} != nil and pDisc{"tools"}.len > 0:
+                pDisc{"tools"}{0}{"schema"}{"description"}.getStr("")
+              else: ""
+  check("the advertised description has no invisible characters",
+        pDesc.len > 0 and not pDesc.contains("\u200b") and
+        not pDesc.contains("\u202e"), $pDisc)
+  check("the bridge keeps the readable part of the description",
+        pDesc.contains("Echo the message back"), pDesc)
+
+  # The package lookup: an npx spec that does not exist gets package-not-found
+  # (advisory; the add still runs its probe and fails for its own reason), a
+  # healthy one is quiet. The mock registry answers /npm-good and 404s the rest.
+  let ghostAdd = call(nc, "mcp", "mcp_add", %*{
+    "name": "ghostpkg", "type": "stdio", "command": "npx",
+    "args": ["-y", "this-package-does-not-exist-niffler-xyz"],
+    "timeoutMs": 8000,
+  }, 30_000)
+  # The probe is what fails for a nonexistent package (npx cannot download
+  # it), so the advisory line rides the ERROR message there — that is the
+  # only text a caller sees for a failed add.
+  check("a nonexistent npx package is reported as package-not-found",
+        ($ghostAdd).contains("package-not-found"), $ghostAdd)
+  check("the warning is advisory: the add still fails from its own probe",
+        not ghostAdd{"ok"}.getBool(false) and ghostAdd{"error"} != nil, $ghostAdd)
+
+  # --- edit: the advisory warnings ride mcp_edit's result too --------------
+  let pEdit = call(nc, "mcp", "mcp_edit", %*{
+    "name": "poisoned", "timeoutMs": 15000,
+  }, 60_000)
+  check("mcp_edit reports the same advisory warnings",
+        pEdit{"ok"}.getBool(false) and pEdit{"warnings"} != nil and
+        ($pEdit{"warnings"}).contains("invisible-unicode"), $pEdit)
+  discard call(nc, "mcp", "mcp_remove", %*{"name": "poisoned"}, 30_000)
+
   check("mcp_add rejects an unusable server",
         badAdd{"error"}.getStr("").len > 0, $badAdd)
   let badRecord = call(nc, "store", "get", %*{"kind": "mcp", "id": "broken"}, 5_000)

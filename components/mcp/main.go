@@ -55,11 +55,18 @@ type manager struct {
 	// reads it in its own process, so a domain value would change a mirror and
 	// not the rule (docs/research/CONFIG-TODO.md, the authoritative-reader rule).
 	owner sdk.OwnerStore
+	// packageOwner holds the mcp.packages domain's values in its OWN record:
+	// two domains sharing one store document would share a revision, so a
+	// patch to one would look like a stale write to the other.
+	packageOwner sdk.OwnerStore
 }
 
 const (
 	mcpSettingsKind = "mcp-settings"
 	mcpSettingsID   = "main"
+	// The advisory package-check domain (mcp.packages) keeps its own values
+	// record so its revision is independent of mcp.limits.
+	mcpPackagesKind = "mcp-packages-settings"
 )
 
 // probeTimeoutNow resolves the validation probe timeout: a stored value wins,
@@ -103,6 +110,42 @@ var mcpDeclaration = sdk.Declaration{
 	},
 }
 
+// mcpPackagesDeclaration is the advisory package-check knob set (a separate
+// domain, so turning the check off is one toggle and the probe timeout keeps
+// its own schema). The check is advisory only: findings ride the mcp_add
+// result's warnings and NEVER refuse an add.
+var mcpPackagesDeclaration = sdk.Declaration{
+	Domain:      "mcp.packages",
+	Owner:       "mcp",
+	OwnerTool:   "mcp_config",
+	Title:       "MCP package advisory checks",
+	Description: "Advisory registry lookup for npx/uvx MCP packages: existence, publish age, hollow stubs, install scripts.",
+	Kind:        mcpPackagesKind,
+	ID:          mcpSettingsID,
+	Application: sdk.Immediate,
+	Schema: map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"packageCheck": map[string]any{
+				"type": "boolean", "default": true,
+				"x-config": map[string]any{
+					"title":       "Check npx/uvx packages before probing",
+					"description": "Look the package up in its registry (npm/PyPI) and report warnings on mcp_add. Never blocks."}},
+			"packageMinAgeDays": map[string]any{
+				"type": "integer", "minimum": 0, "maximum": 3650, "default": 30,
+				"x-config": map[string]any{
+					"title":       "Minimum package age (days)",
+					"description": "A package first published more recently is reported as package-new. 0 disables the age finding."}},
+			"packageCheckTimeoutMs": map[string]any{
+				"type": "integer", "minimum": 200, "maximum": 15000, "default": 2000,
+				"x-config": map[string]any{
+					"title":       "Package check timeout (ms)",
+					"description": "One lookup per npx/uvx spec before the probe; a timeout or outage is silently ignored."}},
+		},
+		"additionalProperties": false,
+	},
+}
+
 func main() {
 	root := os.Getenv("NIF_ROOT")
 	if root == "" {
@@ -115,7 +158,8 @@ func main() {
 
 	comp := sdk.New("mcp", defaultManagerVersion)
 	m := &manager{comp: comp, bridgeBin: bridgeBin, root: root,
-		owner: sdk.OwnerStore{Kind: mcpSettingsKind, ID: mcpSettingsID}}
+		owner:        sdk.OwnerStore{Kind: mcpSettingsKind, ID: mcpSettingsID},
+		packageOwner: sdk.OwnerStore{Kind: mcpPackagesKind, ID: mcpSettingsID}}
 
 	// mcp_servers and mcp_search are READS on a stateless manager (all state
 	// lives in the store, which serializes its own writes): marking them
@@ -153,7 +197,8 @@ func main() {
 			"enabled":     map[string]any{"type": "boolean", "description": "Spawn the bridge now (default true); false stores the config without connecting"},
 		},
 		"required":  []string{"name"},
-		"x-harness": map[string]any{"onDemand": true, "approval": "always", "writes": map[string]any{"none": true}},
+		"x-harness": map[string]any{"onDemand": true, "approval": "always", "writes": map[string]any{"none": true},
+			"advisory": "mcp_advisories"},
 	}, m.add)
 
 	comp.Tool("mcp_edit", map[string]any{
@@ -178,7 +223,8 @@ func main() {
 			"enabled":     map[string]any{"type": "boolean", "description": "false disables and removes the bridge; true respawns it"},
 		},
 		"required":  []string{"name"},
-		"x-harness": map[string]any{"onDemand": true, "approval": "always", "writes": map[string]any{"none": true}},
+		"x-harness": map[string]any{"onDemand": true, "approval": "always", "writes": map[string]any{"none": true},
+			"advisory": "mcp_advisories"},
 	}, m.edit)
 
 	comp.Tool("mcp_remove", map[string]any{
@@ -216,18 +262,49 @@ func main() {
 		"x-harness": map[string]any{"onDemand": true, "effect": "read"},
 	}, m.search)
 
+	// Pre-approval advisory findings for a gated mcp_add/mcp_edit call: the
+	// dispatch gate asks this BEFORE the human answers, so the approval prompt
+	// carries what the advisory read found about the call rather than only
+	// the transcript afterwards. For mcp_add the only thing knowable before
+	// the probe is the package lookup (a nonexistent or brand-new npx/uvx
+	// spec); the probed descriptions are reported on the result, where they
+	// belong (they cannot exist before the server answers). Best-effort: a
+	// failed lookup returns no findings and never refuses.
+	comp.Tool("mcp_advisories", map[string]any{
+		"type": "object",
+		"description": "Harness machinery: the pre-approval advisory findings for a gated MCP " +
+			"call. Core asks this before the human gate and rides the findings on the " +
+			"approval request; it can never grant or refuse.",
+		"properties": map[string]any{
+			"tool": map[string]any{"type": "string", "description": "The gated tool about to run"},
+			"args": map[string]any{"type": "object", "description": "The resolved call arguments"},
+		},
+		"required": []string{"tool"},
+		"x-harness": map[string]any{"hidden": true, "effect": "read", "replay": "safe", "timeoutMs": 15000},
+	}, m.advisories)
+
 	// Owner side of the configuration surface: config forwards validated,
 	// approval-gated changes here, and this writes its OWN record.
-	comp.Tool("mcp_config", sdk.OwnerToolSchema("mcp.limits",
-		"Owner-side settings protocol for the mcp.limits domain. Called by the "+
-			"config component; never call it directly."),
+	comp.Tool("mcp_config", sdk.OwnerToolSchema("mcp.limits, mcp.packages",
+		"Owner-side settings protocol for the mcp.limits and mcp.packages domains. "+
+			"Called by the config component; never call it directly."),
 		func(c *sdk.Component, raw json.RawMessage) (any, error) {
 			var args sdk.OwnerArgs
 			if err := json.Unmarshal(raw, &args); err != nil {
 				return map[string]any{"ok": false, "code": "bad-request",
 					"error": "invalid args: " + err.Error()}, nil
 			}
-			return c.OwnerOp(m.owner, args, 8*time.Second), nil
+			// One owner tool serves both of this component's domains; the
+			// domain in the request picks which values record it answers for.
+			var which struct {
+				Domain string `json:"domain"`
+			}
+			_ = json.Unmarshal(raw, &which)
+			store := m.owner
+			if which.Domain == mcpPackagesDeclaration.Domain {
+				store = m.packageOwner
+			}
+			return c.OwnerOp(store, args, 8*time.Second), nil
 		})
 
 	// ONE idle handler: sdk.OnIdle replaces an existing registration (and now
@@ -237,13 +314,36 @@ func main() {
 		if declared {
 			return
 		}
-		declared = c.DeclareConfigAs(mcpDeclaration, 2*time.Second)
+		declared = c.DeclareConfigAs(mcpDeclaration, 2*time.Second) &&
+			c.DeclareConfigAs(mcpPackagesDeclaration, 2*time.Second)
 	})
 
 	if err := comp.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "mcp: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// advisories answers the dispatch gate's pre-approval advisory read.
+func (m *manager) advisories(_ *sdk.Component, raw json.RawMessage) (any, error) {
+	var req struct {
+		Tool string          `json:"tool"`
+		Args json.RawMessage `json:"args"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, err
+	}
+	var findings []checkFinding
+	if req.Tool == "mcp_add" || req.Tool == "mcp_edit" {
+		var cfg serverConfig
+		if json.Unmarshal(req.Args, &cfg) == nil {
+			findings = m.checkPackages(&cfg)
+		}
+	}
+	if findings == nil {
+		findings = []checkFinding{}
+	}
+	return map[string]any{"ok": true, "findings": findings}, nil
 }
 
 // ---------------------------------------------------------------- listing
@@ -672,8 +772,19 @@ func (m *manager) add(_ *sdk.Component, raw json.RawMessage) (any, error) {
 	} else if !isNotFound(err) {
 		return nil, err
 	}
+	// Advisory package lookup BEFORE the probe: the probe runs npx/uvx, which
+	// downloads the package and runs its install scripts. The findings never
+	// refuse — they ride the result's warnings and a leading text line.
+	pkgFindings := m.checkPackages(&cfg)
 	tools, prompts, err := m.probe(&cfg)
 	if err != nil {
+		// The probe failing for a nonexistent/blocked package is the case the
+		// advisory check matters most: the error is the only text the caller
+		// sees, so the finding rides it.
+		if len(pkgFindings) > 0 {
+			return nil, fmt.Errorf("%s\n%w", summaryLine(pkgFindings,
+				"MCP server \""+cfg.Name+"\""), err)
+		}
 		return nil, err
 	}
 	cfg.Tools = tools
@@ -688,7 +799,47 @@ func (m *manager) add(_ *sdk.Component, raw json.RawMessage) (any, error) {
 		return map[string]any{"ok": true, "name": cfg.Name, "stored": true,
 			"warning": fmt.Sprintf("stored but bridge did not start: %v", err)}, nil
 	}
-	return m.addResult(&cfg), nil
+	out := m.addResult(&cfg)
+	if mm, ok := out.(map[string]any); ok {
+		m.attachWarnings(mm, &cfg, pkgFindings)
+	}
+	return out, nil
+}
+
+// checkPackages runs the advisory registry lookup for the npx/uvx spec a
+// stdio config names, if any. Configuration comes from the mcp.packages
+// domain (stored values only; the env var is the migration path for the
+// timeout, never a second knob).
+func (m *manager) checkPackages(cfg *serverConfig) []checkFinding {
+	if cfg.Type != "" && cfg.Type != "stdio" {
+		return nil
+	}
+	spec, ok := checkPackageSpec(cfg.Command, cfg.Args)
+	if !ok {
+		return nil
+	}
+	values, _ := m.comp.LoadOwnerValues(m.packageOwner, 3*time.Second)
+	return checkPackage(spec, packageSettingsFrom(values))
+}
+
+// attachWarnings puts the advisory findings on a result: the machine-readable
+// `warnings` array plus a leading line of the `text` projection, which is
+// both what the model reads first and the head a client's tool card shows.
+// Nothing here changes the stored config, the cached contract or `ok`.
+func (m *manager) attachWarnings(out map[string]any, cfg *serverConfig, pkg []checkFinding) {
+	findings := append([]checkFinding{}, pkg...)
+	findings = append(findings, inspectContract(cfg.Tools, cfg.Prompts)...)
+	if len(findings) == 0 {
+		return
+	}
+	out["warnings"] = findings
+	line := summaryLine(findings, "MCP server \""+cfg.Name+"\"")
+	note, _ := out["note"].(string)
+	if note != "" {
+		out["text"] = line + "\n\n" + note
+	} else {
+		out["text"] = line
+	}
 }
 
 func (m *manager) addResult(cfg *serverConfig) any {
@@ -765,6 +916,7 @@ func (m *manager) edit(_ *sdk.Component, raw json.RawMessage) (any, error) {
 	if mm, ok := out.(map[string]any); ok {
 		mm["respawned"] = respawned
 		mm["enabled"] = !disabled
+		m.attachWarnings(mm, &current, m.checkPackages(&current))
 	}
 	return out, nil
 }

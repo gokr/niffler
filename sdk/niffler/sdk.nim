@@ -395,6 +395,26 @@ proc storePut*(c: Component, kind, id: string, value: JsonNode,
                     "value": value, "expectRev": expectRev}, timeoutMs)
   return r{"rev"}.getInt(-1)
 
+proc storePutMany*(c: Component, kind: string;
+                   docs: seq[tuple[id: string, value: JsonNode,
+                                   expectRev: int]],
+                   timeoutMs = 30_000): int =
+  ## Write many documents of one kind in ONE store transaction (all or
+  ## nothing), returning how many were written. Each entry has put's
+  ## semantics (expectRev 0 upsert, >0 compare-and-set, -1 create-only).
+  ##
+  ## One call instead of N: a fork copying a 3355-message transcript paid
+  ## 3355 round trips (~90 s) and outran the client's 10 s control budget.
+  ## Chunk the batch so one request stays far under the 8 MiB bus
+  ## payload — a long transcript's messages can each be hundreds of KB.
+  var entries = newJArray()
+  for doc in docs:
+    entries.add(%*{"id": doc.id, "value": doc.value,
+                   "expectRev": doc.expectRev})
+  let r = storeCall(c, "put_many", kind, "", %*{"kind": kind, "docs": entries},
+                    timeoutMs)
+  return r{"written"}.getInt(0)
+
 proc storeGet*(c: Component, kind, id: string,
                timeoutMs = 5000): StoreItem =
   ## Fetch a document by kind and id; StoreNotFoundError when absent.

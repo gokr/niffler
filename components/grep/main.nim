@@ -10,7 +10,7 @@
 ## need no escaping by the model — the main reliability win over bash
 ## one-liners.
 
-import std/[json, os, strutils, tempfiles, times]
+import std/[json, os, strutils, times]
 import niffler/sdk
 import niffler/readscope
 import niffler/fsgate

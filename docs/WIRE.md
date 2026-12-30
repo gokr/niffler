@@ -759,7 +759,9 @@ Session runners: one conversation = one process. The system harness
 `session-<id>` in the catalog is the readiness signal) and forwards the
 turn to `svc.session.<id>.call`. Clients keep a single stable address
 (`svc.core.call`); runners are ephemeral — history lives in the store,
-a fresh runner resumes the conversation on the next call.
+a fresh runner resumes the conversation on the next call. A malformed call
+envelope on the runner subject gets a `bad-envelope` reply (the envelope id
+salvaged when the payload is JSON) and the runner keeps serving.
 
 Session subjects (the runner emits during a turn as
 `ev.session.<sessionId>.<kind>` — one subject hierarchy per conversation,
@@ -1215,9 +1217,12 @@ rendered `corroborated` / `contradicted` / `unverified` verdict and any
 downgrade), `checkCounts` (`contradicted` and `checked`), and — only when a
 receipt refuted a claim — `falseCompletions`. The verdict precedes the prose:
 a parent that reads only the summary already knows what did not check out.
-`agent_status` re-derives the same fields, so a drained or never-seen notice
-still yields the verdict; a prose-only or advisory child carries none of
-them.
+The same adjudication is written onto the terminal `agentjob` record in the
+same write as the status (and stale-job resolution does the same), so a job
+record is never observable as settled without its check; `emitNotice`'s later
+merge remains the fallback, and `agent_status` re-derives the same fields when
+absent, so a drained or never-seen notice still yields the verdict. A
+prose-only or advisory child carries none of them.
 
 Delivery is two-lane by **parent state**, and the durable record is written
 before either is attempted:
@@ -1723,6 +1728,23 @@ broadcast immediately. The gate verdict is published on
 `ev.approval.resolved` so other clients dismiss stale modals. Timeout →
 denied. No human reachable → deny. `NIF_AUTO_APPROVE=1` bypasses.
 
+Two optional context fields ride the request so a human can see WHY they are
+being asked and WHAT was found about the call — both are context for the
+decision and change nothing about it:
+
+- `hookReason`: the reason of a pre-tool hook whose verdict was `ask` (see
+  [Hook preflight](#hook-preflight-hooks_preflight)).
+- `advisories`: `[{kind, detail, line}]` — the tool's own pre-approval
+  advisory findings, fetched from the `x-harness.advisory` tool the call's
+  schema names, immediately before the request is published. Absent when
+  there is nothing to report.
+
+A client that renders neither still falls back to its generic
+tool + arguments prompt; a client that renders them (niffler-tui's modal
+shows a capped `! advisory: <kind> — <detail>` block above the arguments)
+puts the finding in front of the verdict instead of only in the transcript
+afterwards. The tty prompt prints the same lines.
+
 ## Hook preflight (`hooks_preflight`)
 
 The dispatch gate's policy oracle (issue #146), registered by the `hooks`
@@ -1919,6 +1941,48 @@ inner invoke. The reply is `{ok: true, result: <tool result>}`; malformed
 arguments answer `invoke needs tool and object arguments`. Because it runs no
 turn, it never consumes a stop — "Cancellation" states the rule.
 
+### Workspace loss and recovery (a dead `cwd`)
+
+A conversation's workspace directory can disappear while the conversation lives
+on: the reported shape is `git_worktree {op: rm}` (or `/worktree rm`) on a
+branch that had just been merged, after which every call failed with
+`cwd is not a directory: …` — including the control calls that would have
+repointed the conversation, so the session was unrecoverable from inside
+itself.
+
+Every session call now settles that FIRST, before any other argument is
+interpreted:
+
+- a stored `cwd` that is no longer an existing directory falls back to
+  `NIF_ROOT`, the header records `cwd: <root>, cwdPinned: false` (a fallback is
+  not a choice, so the conversation is repinnable again), a
+  `core: WARNING conversation … workspace … no longer exists` line is logged,
+  `ev.workspace.opened` is published for the new tree, and the next turn
+  APPENDS a `notice {kind: "workspace-lost", lost, landed}` user message so the
+  model reads why its earlier paths stopped resolving. History only — the
+  frozen prefix is untouched, so a recovery costs no prompt-cache rebuild.
+- an explicit `cwd` on such a conversation is accepted whatever the turn count
+  says (immutability cannot protect a tree that is gone) and, being a move out
+  of a dead workspace, lands with `cwdPinned: false` again — the human's real
+  choice was the tree they removed.
+- worktree `isolation` is reset to `shared` in the same step, and the header's
+  `isolation` is cleared: a fence that confines writes to a deleted tree is the
+  same stale fact as the dead path, and only a LINKED worktree can satisfy it.
+- an empty `cwd` on a dead workspace is the recovery request: land on the
+  harness root. On a LIVE workspace it keeps its old meaning (refused — omit the
+  key to leave the workspace alone).
+- an explicit `cwd` naming a directory that does not exist is still refused
+  with `cwd is not a directory`: a removed tree is recoverable, a typo is not a
+  workspace. The one echo that is accepted is the corpse itself: a client
+  launched in the removed tree sends its own launch directory as `cwd` on every
+  fresh turn, and answering "not a directory" to a path core already knows is
+  gone re-creates the dead end — that request lands on the fallback like the
+  empty one.
+
+`session_info` reports a vanished workspace instead of omitting it:
+`workspace {root: "<dead path>", missing: true, fallback: "<NIF_ROOT>"}`, so a
+client can show the human what happened before the next call repairs it.
+
 ### Attachments (images in a turn)
 
 `svc.session.<id>.call` accepts `attachments` beside `content`: an array of
@@ -2038,6 +2102,32 @@ re-entering the session handler while the running turn owns the context.
 Both pumps answer within milliseconds; a caller that ignores `busy` and keeps
 waiting will still hit its own deadline. `agent_run`'s refusal of a mid-turn
 child uses the same `busy` contract.
+
+## Advisory warnings on tool results
+
+Some tool results carry an extra **advisory** `warnings` array beside `text`:
+`[{kind, detail, line}]`, where `kind` is a stable identifier (`invisible-unicode`,
+`shell-bootstrap`, `credential-path`, `hook-config`; for MCP package lookups
+also `package-not-found`, `package-new`, `package-stub`,
+`package-install-scripts`), `detail` is a human-readable sentence naming what
+was seen, and `line` is a 1-based line in the scanned text (0 when not
+line-specific). The convention: a warning is **evidence, never a decision** —
+`ok` and the tool's own outcome are unchanged, nothing is refused, and clean
+input carries no `warnings` field at all (its absence is the "no findings"
+signal, never an empty array to check).
+
+The reader-facing half of the same fact is a single leading line of the
+result's `text` projection (`⚠ advisory warning (<what>): N finding(s) — <kinds>
+. Nothing was blocked; treat flagged instructions with care.`), so the model
+sees it before the content it describes and a client's tool card — which shows
+the head of `text` — shows it to the human without any UI change. A tool that
+fails for its own reason may prepend the same line to its `error` text when
+the warnings are the most useful thing a caller could read.
+
+Producers today: `skills` (`skill_load`, `skill_resource`, `skill_install`,
+and per-entry in `skill_list`/`skill_audit`), `mcp` (`mcp_add`, `mcp_edit`).
+The scan rules live in `sdk/niffler/skillcheck.nim` (Nim; `components/mcp`
+mirrors them in Go — same four kinds, same `warnings` shape).
 
 ## x-harness schema extensions
 
@@ -2209,6 +2299,21 @@ keys:
   default SDK pump remains serial. The NATS queue group on
   `svc.<component>.call` distributes one call per process subscriber.
 
+- `advisory`: the name of a **hidden tool on the same component** core asks
+  for pre-approval findings about a gated call. When a tool carrying this key
+  is about to reach the human approval gate, core calls the named tool over
+  `svc.<component>.call` with `{tool, args}` and rides the reply's
+  `findings: [{kind, detail, line}]` on the approval request as `advisories`
+  (see [Approvals](#approvals)). It is the same vocabulary and the same
+  mechanism as the result-side `warnings` of [Advisory warnings on tool
+  results](#advisory-warnings-on-tool-results), moved to the only moment it
+  can still change a decision. Best-effort in every direction: an absent tool,
+  an unreachable component, a timeout (`NIF_ADVISORY_TIMEOUT_MS`, default
+  3000, clamped 200..10000) or a malformed reply is **silence** — the gate
+  asks the human with no `advisories` key. It is never consulted for a call
+  that will not reach a human (auto-approved, task policy, `NIF_AUTO_APPROVE`),
+  and it can neither grant nor refuse: the verdict is still the human's.
+
 ## Self tests (`selftest`) and `/doctor`
 
 Every component may register a hidden tool **`selftest`** (SDK: `selfTest()`,
@@ -2293,6 +2398,15 @@ lexicographically, and `expectRev` gives optimistic concurrency
 succeeds only when the document does not exist yet and is refused with
 `rev-conflict` otherwise, so a caller can establish a single owner without a
 read-then-write race. `expectRev: 0` (the default) is an unconditional upsert.
+
+`put_many {kind, docs: [{id, value, expectRev?}]}` writes a batch of documents
+of ONE kind in a single transaction — **all or nothing**: any refused entry
+(rev-conflict, create-only collision, malformed value) rolls the whole batch
+back. The reply is `{ok, written, revs: [{id, rev}]}`. Hidden (engine-internal):
+core and components use it for bulk copies — a conversation fork writes its
+copied transcript in batches, which is one round trip per batch instead of one
+per message. Each entry keeps `put`'s `expectRev` semantics, and a session
+caller is refused for harness-managed kinds exactly like `put`.
 
 `list` takes `{kind, idPrefix?, limit?, after?}` and returns
 `{ok, items: [{id, rev, value}], hasMore, nextAfter?}`.

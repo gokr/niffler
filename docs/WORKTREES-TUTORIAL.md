@@ -216,10 +216,14 @@ Things that will bite, all of them git's own rules rather than Niffler's:
   `git_merge {op: "start"}` takes a real lease over the primary, which is a
   reason to prefer it even when you are comfortable in a shell (§2.4).
 
-Once the tree is gone, the worktree conversation is pointing at a directory that
-no longer exists. It does not crash: `read`/`edit` refuse with a clear error, and
-the transcript stays as the review record. Continuing that work means a new
-conversation in the primary.
+Once the tree is gone, the worktree conversation's stored workspace no longer
+exists. The next session call settles it: core falls back to the harness root,
+records the workspace as unchosen (`cwdPinned: false`, so it is repinnable
+again), resets `isolation` to `shared`, and appends a `workspace-lost` notice to
+the transcript so the model reads why its earlier paths stopped resolving; the
+transcript stays as the review record. Continuing in the harness root or
+repinning with `/workspace <path>` needs no new conversation (see
+[WIRE.md "Workspace loss and recovery"](WIRE.md#workspace-loss-and-recovery-a-dead-cwd)).
 
 ## 1.7 What `/roots` is for, and when not to use it
 
@@ -247,7 +251,7 @@ work in 0.6.0 is what turns "the set" into a boundary (PLAN.md pillar 3).
 | Symptom | Cause | Fix |
 |---|---|---|
 | `[E_WRITE_OUTSIDE] …` for a path you believe is in the set | either the path really is outside it, or the conversation is `isolation: worktree` and you named a `cwd`/path in the PRIMARY (isolation refuses, by design) | `/workspace` shows `writable`; `/roots add` grants an extra tree, or set `isolation` back to `shared` |
-| `conversation cwd is immutable once turns exist` | `/workspace <path>` after a chosen workspace | start a conversation *in* the target directory, or grant it as an extra root |
+| `conversation cwd is immutable once turns exist` | `/workspace <path>` after a chosen workspace | start a conversation *in* the target directory, or grant it as an extra root; a chosen workspace whose directory was deleted is the exception — core falls back to the harness root and the conversation is repinnable again |
 | A worktree's files show up twice in search or the repo map | both trees are in the set, so both are searched | expected; `isolation` (§2.1) and the census hint in §2.2 reduce it |
 | `git worktree remove` refuses | dirty tree, or the branch is unmerged | commit/discard, then merge or use `-D` |
 | A guarded `bash` cannot write the primary checkout from a worktree conversation, though `edit` can | the guard makes only the primary workspace writable (§1.3) | intended for now; the guard is narrower than the tool set. Commit from the worktree and merge in a primary conversation, or turn the guard off for that call |

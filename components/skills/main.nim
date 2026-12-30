@@ -39,6 +39,7 @@ import checksums/sha1
 import niffler/sdk
 import niffler/httpx
 import niffler/readscope
+import niffler/skillcheck
 import yaml
 
 let comp = newComponent("skills", "0.1.0")
@@ -373,6 +374,12 @@ comp.tool(%*{"onDemand": true, "sessionId": true}):
       # `loaded` answers "may the model skip skill_load?" — the digest of the
       # body it would deliver is already recorded for this conversation.
       item["loaded"] = %(loaded.getOrDefault(s.name) == deliveryDigest(s.content))
+      # Advisory read of the body at listing time too: a client can mark a
+      # skill that carries findings before anyone loads it. Absent when clean,
+      # so a skill_list of ordinary skills carries no new field.
+      let findings = inspectText(s.content)
+      if findings.len > 0:
+        item["warnings"] = findingsJson(findings)
       items.add(item)
     %*{"ok": true, "count": items.len, "skills": items}
 
@@ -412,9 +419,13 @@ comp.tool(%*{"onDemand": true}):
                      findSkill(s.get.name).get.rootDir == s.get.rootDir
         if not active: inc shadowed
         diskNames[s.get.name] = true
-        entries.add(%*{"name": s.get.name, "dir": s.get.rootDir,
-                        "source": source, "status": (if active: "active" else: "shadowed"),
-                        "description": s.get.description})
+        let findings = inspectText(s.get.content)
+        var entry = %*{"name": s.get.name, "dir": s.get.rootDir,
+                       "source": source, "status": (if active: "active" else: "shadowed"),
+                       "description": s.get.description}
+        if findings.len > 0:
+          entry["warnings"] = findingsJson(findings)
+        entries.add(entry)
     for s in bakedSkills():
       if not diskNames.hasKey(s.name):
         entries.add(%*{"name": s.name, "dir": bakedDir,
@@ -466,16 +477,41 @@ comp.tool(%*{"onDemand": true, "sessionId": true}):
     let digest = $secureHash(skill.content)
     let session = comp.sessionContext
     let prior = if force: "" else: deliveredDigest(session, skill.name)
+    # Advisory read of the body (sdk/niffler/skillcheck.nim): findings never
+    # block the load; they lead the `text` projection so the model — and the
+    # client's tool card, which shows the head of `text` — sees them before
+    # the instructions themselves. This is the whole delivery path for the
+    # warning, so it must not depend on a UI change.
+    let findings = inspectText(skill.content)
+    let warningLine = summaryLine(findings, "skill \"" & skill.name & "\"")
     if prior.len > 0 and prior == digest:
-      return %*{"ok": true, "alreadyLoaded": true, "skill": skillJson(skill),
-                "digest": digest, "resourceCount": res.len,
-                "resources": res, "text": alreadyLoadedText(skill, res.len)}
+      var againText = alreadyLoadedText(skill, res.len)
+      if warningLine.len > 0: againText = warningLine & "\n\n" & againText
+      var again = %*{"ok": true, "alreadyLoaded": true, "skill": skillJson(skill),
+                     "digest": digest, "resourceCount": res.len,
+                     "resources": res, "text": againText}
+      if findings.len > 0:
+        again["warnings"] = findingsJson(findings)
+      return again
     markDelivered(session, skill.name, digest, skill.content.len,
                   %*{"skill": skill.name, "kind": "body", "dir": skill.rootDir,
                      "source": skill.source})
-    %*{"ok": true, "alreadyLoaded": false, "skill": skillJson(skill),
-       "content": skill.content, "resources": res,
-       "resourceCount": res.len, "truncated": truncated}
+    var text = ""
+    if warningLine.len > 0: text.add warningLine & "\n\n"
+    text.add "skill \"" & skill.name & "\"" &
+      (if skill.description.len > 0: " — " & skill.description else: "") & "\n\n"
+    text.add skill.content
+    if res.len > 0:
+      var names: seq[string]
+      for r in skill.resources: names.add r.relPath
+      text.add "\n\n[resources: " & names.join(", ") & " — read with skill_resource]"
+    var loaded = %*{"ok": true, "alreadyLoaded": false, "skill": skillJson(skill),
+                    "content": skill.content, "resources": res,
+                    "resourceCount": res.len, "truncated": truncated,
+                    "text": text}
+    if findings.len > 0:
+      loaded["warnings"] = findingsJson(findings)
+    loaded
 
 comp.tool(%*{"onDemand": true, "sessionId": true}):
   proc skill_resources(name: string): JsonNode =
@@ -539,18 +575,31 @@ comp.tool(%*{"onDemand": true, "sessionId": true}):
       let session = comp.sessionContext
       let key = resKey(skill.name, path)
       let prior = if force: "" else: deliveredDigest(session, key)
+      # Same advisory read as skill_load: a resource (a script included) is
+      # text the conversation will follow.
+      let findings = inspectText(content)
+      let warningLine = summaryLine(findings, "resource \"" & name & "/" & path & "\"")
       if prior.len > 0 and prior == digest:
-        return %*{"ok": true, "alreadyLoaded": true, "skill": name,
-                  "path": path, "digest": digest,
-                  "text": "[already loaded] " & name & "/" & path & ": " &
-                    $content.len & " bytes are already in this " &
-                    "conversation's history — use that copy, or pass " &
-                    "force: true to re-read it."}
+        var againText = "[already loaded] " & name & "/" & path & ": " &
+          $content.len & " bytes are already in this conversation's history — " &
+          "use that copy, or pass force: true to re-read it."
+        if warningLine.len > 0: againText = warningLine & "\n\n" & againText
+        var again = %*{"ok": true, "alreadyLoaded": true, "skill": name,
+                       "path": path, "digest": digest, "text": againText}
+        if findings.len > 0:
+          again["warnings"] = findingsJson(findings)
+        return again
       markDelivered(session, key, digest, content.len,
                     %*{"skill": name, "kind": "resource", "path": path,
                        "dir": skill.rootDir})
-      return %*{"ok": true, "alreadyLoaded": false, "skill": name,
-                "path": path, "content": content}
+      var text = ""
+      if warningLine.len > 0: text.add warningLine & "\n\n"
+      text.add content
+      var loaded = %*{"ok": true, "alreadyLoaded": false, "skill": name,
+                      "path": path, "content": content, "text": text}
+      if findings.len > 0:
+        loaded["warnings"] = findingsJson(findings)
+      return loaded
     except CatchableError as e:
       return errResult("failed to read resource: " & e.msg)
 
@@ -657,9 +706,62 @@ proc skillCandidates(repoDir: string): seq[Skill] =
         result.add(s.get)
   result.sort(proc(a, b: Skill): int = cmp(a.name, b.name))
 
+# Pre-approval advisory (x-harness.advisory): the dispatch gate asks this
+# hidden tool WHAT the install would bring in, BEFORE the human answers, and
+# rides the findings on the approval request. It is best-effort by design —
+# the same advisory read skill_install itself reports, computed from a clone
+# that is thrown away. Never a refusal: an advisory cannot veto.
+proc advisorySkillInstall(repo: string, skill: string): seq[CheckFinding] =
+  if repo.strip().len == 0: return
+  var cleanRepo: string
+  try:
+    cleanRepo = normalizeRepo(repo)
+  except ValueError:
+    return
+  let tmp = rootVarDir("skills-advisory") / (repoSlug(cleanRepo) & "-" & $getCurrentProcessId())
+  if dirExists(tmp): removeDir(tmp)
+  createDir(tmp.parentDir())
+  let url = if cleanRepo.startsWith("file://"): cleanRepo
+            else: "https://github.com/" & cleanRepo & ".git"
+  let (ccode, _) = runCmd("git clone --depth 1 " & url & " " & tmp, 2500)
+  defer:
+    if dirExists(tmp): removeDir(tmp)
+  if ccode != 0: return
+  let candidates = skillCandidates(tmp)
+  var chosen: Option[Skill]
+  if skill.len > 0:
+    for c in candidates:
+      if c.name == skill or c.rootDir.extractFilename == skill:
+        chosen = some(c)
+        break
+  elif candidates.len == 1:
+    chosen = some(candidates[0])
+  if chosen.isNone: return
+  result = inspectText(chosen.get.content)
+
+discard comp.tool("skill_advisories",
+  toolSchema(%*{
+    "tool": {"type": "string", "description": "The gated tool about to run"},
+    "args": {"type": "object", "description": "The resolved call arguments"}},
+    @["tool"],
+    "Harness machinery: the pre-approval advisory findings for a gated skills " &
+    "call. Core asks this before the human gate and rides the findings on the " &
+    "approval request; it can never grant or refuse."),
+  proc(c: Component, raw: JsonNode): JsonNode =
+    let tool = raw{"tool"}.getStr("")
+    let args = if raw{"args"} != nil and raw{"args"}.kind == JObject:
+                 raw{"args"} else: newJObject()
+    var findings: seq[CheckFinding]
+    if tool == "skill_install":
+      findings = advisorySkillInstall(args{"repo"}.getStr(""),
+                                      args{"skill"}.getStr(""))
+    %*{"ok": true, "findings": findingsJson(findings)},
+  %*{"hidden": true, "effect": "read", "replay": "safe", "timeoutMs": 15000})
+
 comp.tool(%*{"approval": "always",
              "timeoutMs": 600000,
-             "onDemand": true}):
+             "onDemand": true,
+             "advisory": "skill_advisories"}):
   proc skill_install(repo: string, skill: string = "",
                      global: bool = true): JsonNode =
     ## Install a skill from a git repo: clones the repo, finds its
@@ -731,9 +833,29 @@ comp.tool(%*{"approval": "always",
                        " — skill_remove first")
     createDir(target)
     copyDir(chosen.get.rootDir, dest)
-    okResult(%*{"skill": name, "dir": dest, "repo": cleanRepo,
-                "source": if global: "home" else: "project",
-                "description": chosen.get.description})
+    # Provenance: the commit the clone landed on, so an install can be
+    # audited (and re-pinned) later — the depth-1 clone used to leave no
+    # record of WHAT was installed.
+    var commit = ""
+    let (sc, sout) = runCmd("git -C " & quoteShell(chosen.get.rootDir) &
+                            " rev-parse HEAD")
+    if sc == 0: commit = sout.strip().splitLines()[0]
+    # Advisory read of what just landed (never a refusal: the tree is copied,
+    # nothing ran). Findings ride both the machine `warnings` array and a
+    # leading line of the `text` projection, which is what a client's tool
+    # card shows.
+    let findings = inspectText(chosen.get.content)
+    let warningLine = summaryLine(findings, "installed skill \"" & name & "\"")
+    var text = ""
+    if warningLine.len > 0: text.add warningLine & "\n\n"
+    text.add "installed \"" & name & "\" to " & dest & " from " & cleanRepo &
+      (if commit.len > 0: " @ " & commit else: "")
+    var res: JsonNode = %*{"skill": name, "dir": dest, "repo": cleanRepo,
+                           "source": if global: "home" else: "project",
+                           "description": chosen.get.description, "text": text}
+    if commit.len > 0: res["commit"] = %commit
+    if findings.len > 0: res["warnings"] = findingsJson(findings)
+    okResult(res)
 
 comp.tool(%*{"approval": "always", "timeoutMs": 300000, "onDemand": true}):
   proc skill_remove(name: string): JsonNode =

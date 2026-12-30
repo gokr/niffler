@@ -854,7 +854,7 @@ Core 会监视对话使用了模型上下文窗口的多少，并以*简单直�
   `discovery {…}` 是显式的客户端发现：它运行 `discover`，将模式记录到持久发现摘要中，并将它们作为用户消息追加——没有 LLM 轮次，也不会提升到直接工具集。
   Core 将该选择存储在对话头中，并在一个轮次内的所有工具轮次中固定已解析的模型。
 - 每会话控制项在第一次调用时冻结并持久化在头中：`tools`（子级可以分派的工具允许列表；最多接受 32 个名称，且接受的参数不会在 `session` 工具模式中声明）、`maxRounds`（每轮 LLM 轮次数，1–`NIF_MAX_TURN_ROUNDS`，收窄硬上限）、`maxCalls`（每轮工具分派总数，1-500——每次分派尝试都计数，无论成功还是错误），以及 `maxTokens`（每轮提供方报告的累计 token 数，在每一新轮次之前检查）。预算耗尽会以预算耗尽错误结束该轮次——子代理驱动（`agent_run`/`agent_spawn`）将其作为失败呈现，而绝不是文本回复。
-- `cwd` 固定对话的**工作区**：`NIF_ROOT` 内的一个现有目录（相对路径相对于根解析），持久化在头中，以便恢复的运行器以相同方式解析上下文和路径。一旦运行过用户回合，工作区即不可变。当对话仍处于原始状态（尚无用户回合）时，后续携带显式 `cwd` 的调用可以重新固定它并重新解析 constitution——尚无任何内容到达提供方，因此没有需要失效的缓存提示前缀；于是在首条消息之前就固定模型或提供方的客户端，仍然会落到其启动目录所选择的那个工作区。会话运行器在分派时重写路径形状的工具参数：bash 以 `cwd` 设置为工作区运行，edit/grep/read 在那里解析相对路径，git 工具以工作区仓库为范围。当工作区与根不同时，系统提示组件会追加一条工作区通知。默认工作区是 `NIF_ROOT` 本身。
+- `cwd` 固定对话的**工作区**：`NIF_ROOT` 内的一个现有目录（相对路径相对于根解析），持久化在头中，以便恢复的运行器以相同方式解析上下文和路径。一旦运行过用户回合，工作区即不可变——唯一例外是工作区目录已被删除（例如刚合并的分支的 worktree 被移除）：此时 core 识别到该路径已不是目录，回退到 harness 根，并把这次回退记为**未选择**（`cwdPinned: false`，因此可以再次固定），同时向记录中追加一条 `workspace-lost` 通知，让模型读到早先路径为何不再解析；worktree `isolation` 也同时重置为 `shared`。显式指定的 `cwd` 若指向不存在的目录，仍然会被拒绝；唯一可以接受的回声是这个已死路径本身（在已移除的目录中启动的客户端会在每个新回合重发自己的启动目录，因此该请求会落到回退后的工作区，而不会重新制造死路）。当对话仍处于原始状态（尚无用户回合）时，后续携带显式 `cwd` 的调用可以重新固定它并重新解析 constitution——尚无任何内容到达提供方，因此没有需要失效的缓存提示前缀；于是在首条消息之前就固定模型或提供方的客户端，仍然会落到其启动目录所选择的那个工作区。会话运行器在分派时重写路径形状的工具参数：bash 以 `cwd` 设置为工作区运行，edit/grep/read 在那里解析相对路径，git 工具以工作区仓库为范围。当工作区与根不同时，系统提示组件会追加一条工作区通知。默认工作区是 `NIF_ROOT` 本身。
 - 每次聊天调用后，core 记录提示 token，并使用 `usage.total_tokens`（或提示 + 完成回退）作为当前最佳占用。提供方、模型、上下文、占用和覆盖也会镜像到对话头中，因此计量器在重启后无需加载整个记录即可存活。
 - Core 发出 `ev.session.<id>.status`，包含已解析的提供方/模型/上下文和当前 `usedTokens`；客户端直接渲染 `usedTokens / context`。当提供方报告缓存输入（`prompt_tokens_details.cached_tokens`）时，状态事件还会携带对话的累计缓存拆分作为 `cache {prompt, read, hitRate}`（提示和缓存 token 的总和，比率为百分比）；对话头保留相同的数字作为 `cachePrompt`、`cacheRead` 和 `cacheHitRate`。由于提示前缀被冻结，大多数提示 token 在第一次请求后应被缓存，因此低比率是一个值得注意的信号（Web UI 在每条消息上显示 `⚡ <cached>/<prompt> cached`，并在 `/info` 中显示累计拆分；TUI 在其头中显示 `cache NN%` 标记，并在 `/status` 中显示相同的拆分）。
 - 持久化消息携带永远不会到达 LLM 的审计元数据：每条消息上的 `createdAt`，所有地方的 `turnId`，以及 assistant、tool 和 error 记录上的 `startedAt` / `durationMs`（当 LLM 调用本身失败时会持久化一条 `error` 记录，重放会跳过 error 角色）。
@@ -982,6 +982,8 @@ models.dev 无法发现嵌入模型：它的 `modalities.output` 即使对 `text
 | `skill_audit` | 只读、未合并的磁盘上每个 SKILL.md 的清单——外加仅由编译内置回退提供的名称（目录 `(baked)`）：标记每个名称的活跃胜出者和每个被遮蔽/无效的副本（无效 = SKILL.md 不可读、frontmatter 无法解析，或即使回退到目录名后仍无名称——省略 `name:` 的 SKILL.md 会以其目录名被接受；发现结果在 `skill_list` 中合并，因此遮蔽只在这里可见） |
 | `skill_install {repo, skill?, global?}` | 克隆一个 git 仓库，把选定的 SKILL.md 树复制到 `~/.agents/skills`（默认）或 `<conversation workspace>/.agents/skills` |
 | `skill_remove {name}` | 仅从 Niffler 管理的目录中删除一个技能 |
+
+**内容检查（建议性）**（`sdk/niffler/skillcheck.nim`）。技能正文是机器编写的文本，因此 `skill_load`、`skill_resource` 和 `skill_install` 会对它做一次有界线性扫描，并把发现报告为 `warnings` 数组（`{kind, detail, line}`），外加结果 `text` 投影开头的单独一行——这既是模型最先读到的东西，也是客户端工具卡片显示的开头。四类发现：`invisible-unicode`（零宽、双向覆盖、标签字符、变体选择符、游离 C0 控制符——隐写通道）、`shell-bootstrap`（把抓取到的载荷通过管道送入 `sh`/`bash`/`python` 等，或 `eval $(curl …)`）、`credential-path`（`~/.ssh`、`~/.aws` 等）和 `hook-config`（提及 `.claude/settings.json`/`.cursorrules`，Niffler 从不读取它们）。**不会阻止任何东西，`ok` 保持 true**：扫描只是模式证据，不是判决——合法安装器的 SKILL.md 会记录 `curl | bash`，所以发现会指出行号，把判断留给读者。干净文本完全没有 `warnings` 字段。`skill_install` 还会报告它克隆的 `commit`（深度 1 克隆此前没有留下安装了什么的记录）。`skill_list` 和 `skill_audit` 在有条目可说时也按条目携带相同的 `warnings` 数组。
 
 - `skill_search` 是对 `https://skills.sh/api/search` 的只读 HTTP 调用（未认证）；它不受审批门控。每次调用最多返回 20 条命中，`owner` 缩小同一查询的范围——它不是单独的命名空间。安装流程是：搜索 → `skill_install {repo, skill}` → 审批对话框 → 完成。
 
@@ -1429,6 +1431,11 @@ bridge announces mcp_<server>_<tool> schemas  ──►  catalog ──► disco
 服务器的自身工具只有在桥接生成后才会出现在目录中——就在 `mcp_add` 之后，或在启动时从恢复的组件记录中出现。
 
 因此，添加 MCP 服务器按设计需要两次审批：一次针对
+
+**批准前的建议性发现（`x-harness.advisory`）。** 上述建议性内容检查在人类做决定的那一刻最有价值，而那一刻就是批准提示。因此受门控的工具会在自己的组件上指定一个隐藏的建议工具（`x-harness.advisory: "skill_advisories"` / `"mcp_advisories"`）；当 core 即将把该调用交给人类时，它会询问该工具一次（受 `NIF_ADVISORY_TIMEOUT_MS` 约束，默认 3000），并把发现作为 `advisories: [{kind, detail, line}]` 携带在批准请求上。niffler-tui 的模态框会在参数**之前**渲染一个截断的 `! advisory: <kind> — <detail>` 块（5 行，溢出会被指明），tty 提示打印同样的行。该读取是尽力而为的（工具缺失、组件不可达、超时或回复格式错误都是沉默，绝不是拒绝）；当调用不会到达人类时（自动批准、任务策略、`NIF_AUTO_APPROVE`）会被跳过；它只是上下文——绝不能授权或拒绝。
+
+**`mcp_add`/`mcp_edit` 上的建议性检查**从不拒绝，也从不改变已存储的配置：发现会携带在结果的 `warnings` 数组以及其 `text` 的开头一行中。两个来源：被探测契约的工具和提示描述（`invisible-unicode`、`shell-bootstrap`、`credential-path`、`hook-config`——与 skills 组件相同的词汇和相同的 `sdk/niffler/skillcheck.nim` 规则），以及针对 `npx`/`uvx` 包规格的建议性注册表查询（404 时为 `package-not-found`，低于 `packageMinAgeDays` 时为 `package-new`，载荷不足 1 KiB 时为 `package-stub`，npm 版本声明了 `preinstall`/`install`/`postinstall` 时为 `package-install-scripts`——即 postinstall 窃取器的形态）。查询在探测之前对每个规格运行一次（探测才会下载包），超时很短，任何失败都静默。当探测本身失败（包不存在）时，建议行会被前置到 `error` 文本，因为那是调用方唯一能看到的文本。桥还会在发布每个工具和提示描述之前剥离不可见字符（并记录一行 `warn` 指明移除了什么），这样人类读的目录和模型读的 token 不会不一致；存储记录保留原文。这两条规则在 `mcp.packages` 域中有配置（`packageCheck`、`packageMinAgeDays`、`packageCheckTimeoutMs`），非 `npx`/`uvx` 命令跳过查询（本地脚本不是注册表包），可用 `NIF_MCP_NPM_REGISTRY` / `NIF_MCP_PYPI_REGISTRY` 指向测试注册表。
+
 `mcp_add` 本身，一次针对它触发的 `core.spawn`——这是对改变 harness 形态的人工门控（docs/ARCHITECTURE.md）。`mcp_edit` 同样需要两次（编辑，然后重新生成），`mcp_remove` 也需要两次（移除，然后 `core.remove`）。
 
 ### Prompts, resources, registry
@@ -2621,7 +2628,7 @@ API 是镜像的；*执行模型*是各运行时的，因此契约按 SDK 陈述
 
 三者共同点：在 connect/run 之前注册，每个组件一个处理程序（第二次注册替换第一个），间隔下限为 10ms，定时器随连接启动并在关闭时停止，空闲处理程序 panic 会被记录，绝不致命。当“每 N 秒”就是你所需的全部时，优先使用它而不是组件线程。
 
-Nim 的任意信封请求助手在等待时仅继续泵送原始 tap 订阅。工具和事件处理程序保持非嵌套，而观察者可以在 `observe_request` 期间为目标的请求和回复打时间戳。跟踪持续时间和过期使用单调时钟；显示的 `at` 值保持为墙钟 epoch 秒。
+Nim 的任意信封请求助手在等待时会泵送原始 tap 订阅并重入地服务排队的调用（受 `maxReentrantDepth` 限制，且在 `withExclusive` 内被抑制），因此处理程序在同一线程上堆叠，而非保持非嵌套。观察者可以在 `observe_request` 期间为目标的请求和回复打时间戳。跟踪持续时间和过期使用单调时钟；显示的 `at` 值保持为墙钟 epoch 秒。
 
 结构化日志在确切主题 `ev.log.<component>` 上发布事件，内容为 `{component, level, msg, ctx?, at}`。级别为 `debug`、`info`、`warn` 和 `error`。`NIF_LOG_LEVEL` 默认为 `info`，并在每个 SDK 中于发布前抑制更低级别。发出的无效级别会失败；无效阈值回退到 `info`。
 

@@ -14,7 +14,7 @@
 ## same trust level as the harness itself. A hook cannot widen permissions; it
 ## can only veto or route to the existing human gate.
 
-import std/[json, tables]
+import std/json
 
 type
   HookAction* = enum

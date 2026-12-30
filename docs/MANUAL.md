@@ -76,7 +76,7 @@ A one-file index of every shipped capability (not a reference) is
 
 | Component | Language | Manifest | What it does |
 |---|---|---|---|
-| `store` | Go | required | document store over the bus (`put/get/list/search/del`, rev-based concurrency). All five tools are on-demand, and `del` is additionally hidden — core deletes records, the model cannot. Engines register under the same name with the same five tools (`put`/`get`/`list`/`search`/`del`) and a hidden `selftest` in every engine (used by `/doctor`): `store-sqlite` (Go, SQLite + goose migrations, `var/store.db`) is the **default**; `store-tidb` remains selectable with `NIF_STORE_BACKEND=tidb` — the Nim/bitbarrel engine was removed in 0.4.0, see [Store engines](#store-engines) |
+| `store` | Go | required | document store over the bus (`put/get/list/search/del`, rev-based concurrency), plus `put_many` — a batched, all-or-nothing `put` of one kind in a single transaction (hidden: core and components use it for bulk copies such as the fork transcript). All five model-facing tools are on-demand, and `del` is additionally hidden — core deletes records, the model cannot. Engines register under the same name with the same tools (`put`/`put_many`/`get`/`list`/`search`/`del`) and a hidden `selftest` in every engine (used by `/doctor`): `store-sqlite` (Go, SQLite + goose migrations, `var/store.db`) is the **default**; `store-tidb` remains selectable with `NIF_STORE_BACKEND=tidb` — the Nim/bitbarrel engine was removed in 0.4.0, see [Store engines](#store-engines) |
 | `bash` | Nim | required | the classic tool: shell commands with timeout + output cap. Commands run as the leader of their own process group, so a timeout or a cancelled turn kills the whole tree (exit 124 / 130) — no orphaned children. Results carry `text` (an `(exit N)` status line — non-zero = failure; 124 = timeout, 130 = cancelled, 126 = cwd not enterable (the tool also uses 126 for found-but-not-executable), 127 = `bash` not on `PATH`, 128 + signal when the command killed itself (139 = SIGSEGV, 143 = SIGTERM) — followed by combined stdout/stderr; this is what the LLM transcript shows) plus machine fields `exit_code`, `cancelled`, and `spill {path, bytes, lines}` when oversized output spills to a file under `var/toolout/` (the absolute path is in `spill.path`; pageable with `read`, swept after 1 h). `run_in_background: true` hands a long-running command (server, watcher) to the `processes` component instead of blocking — see [Background processes](#background-processes-processes). `bash_sandbox_status` (on demand) reports the opt-in shell guard's configuration and the backend this host can enforce — see [Shell guard and read masks](#shell-guard-and-read-masks) |
 | `repomap` | Nim | optional | ranked workspace map (docs/research/REPOMAP.md): the load-bearing files and their key definitions in ~1KB, built from a tree-sitter + native-Nim tags graph with personalized PageRank (the aider repomap port). `repo_map {workspace?, focus?, mentionedIdents?, budget?}` is onDemand and read-effect. Workspace-open auto-append (one append-only history entry on `ev.workspace.opened`) is **on by default but gated** (`docs/research/REPOMAP-GATES.md`): the workspace must have at least 50 covered files, and its rendered map must have at least 800 bytes, 25 symbols and 5 symbol-bearing files. A small/stub map is withheld and logged as `repo map withheld`; set `NIF_REPOMAP_AUTOAPPEND=0` to disable the append. The explicit `repo_map` tool is available regardless of these gates. Cache: `var/repomap-tags/` (mtime-keyed). Optional component — absent means no map, nothing else changes. Parameters, tag tiers and append payload: [`repomap` in detail](#repomap-in-detail) |
 | `processes` | Nim | optional | long-running commands with an owner: `process_start` (detached, own process group, returns an id at once), `process_poll` (drains incremental output), `process_kill` (stops the group), `process_list` — see [Background processes](#background-processes-processes) |
@@ -787,8 +787,11 @@ see [The `.env` file](#the-env-file)) and inherit core's environment. `NIF_BIN_D
 | `NIF_HOOKS_EVENTS` | comma-separated bus subjects the hooks component watches, with NATS wildcards (`*` one token, a trailing `>` the rest). Read at boot — a config change is `core.kill` + `core.spawn` | `ev.session.*.turn` |
 | `NIF_HOOKS_<SUBJECT>` | the shell command run for one watched subject (dots and wildcards become `_`, with `*.` and `>.` collapsing: `ev.session.*.turn` → `NIF_HOOKS_EV_SESSION_TURN`, `ev.log.>` → `NIF_HOOKS_EV_LOG__`); event payload piped to stdin as JSON | unset |
 | `NIF_HOOKS_TIMEOUT_MS` | per-hook timeout, clamped to 100–60000 ms; a timeout kills the hook and logs exit 124 | `10000` |
+| `NIF_ADVISORY_TIMEOUT_MS` | bound on the pre-approval advisory read (`x-harness.advisory`, `core/dispatch.nim`): a gated call asks the component's hidden advisory tool for findings about THIS call before the human prompt; absent tool, timeout or malformed reply is silence, never a refusal. Clamped 200..10000 | `3000` |
 | `NIF_MCP_REGISTRY_URL` | base URL of the external-MCP server catalog (air-gapped/proxied setups) | `registry.modelcontextprotocol.io` |
 | `NIF_MCP_PROBE_TIMEOUT_MS` | **superseded by the `mcp.limits` domain** (`probeTimeoutMs`; the stored value wins and is passed to the bridge explicitly, since the bridge is a separate process). Timeout for one real-connect probe in `mcp_add`/`mcp_edit` (the bridge's own `--probe` mode reads it too, so a hand-run probe honours it): when set (positive) it wins over both the 30 s default and the server's own `timeoutMs` | `30000` |
+| `NIF_MCP_NPM_REGISTRY` | base URL for the mcp component's advisory npm package lookup (`npx` specs; default `https://registry.npmjs.org`); a test or proxy registry points here | unset |
+| `NIF_MCP_PYPI_REGISTRY` | the same for PyPI (`uvx` specs; default `https://pypi.org`, which answers `/pypi/<name>/json`) | unset |
 | `NIF_READ_OUTLINE_LINES` | whole-read line threshold above which read returns a language-server symbol outline instead of the raw window; `0` disables the outline | `1000` |
 | `NIF_REPOMAP_AUTOAPPEND` | Workspace-open repo-map auto-append is on by default, still subject to the census/content admission gates (`docs/research/REPOMAP-GATES.md`). `0` opts out; `1` explicitly opts in. The `repo_map` onDemand tool is unaffected | `1` |
 | `NIF_REPOMAP_MIN_CENSUS` | census-file floor for the append: a workspace with fewer covered source files is never mapped (docs/research/REPOMAP-GATES.md). The gates are append-only — `repo_map` is never gated, a small map is a fine answer to an explicit question | `50` |
@@ -1692,11 +1695,30 @@ separate replaceable component — [COMPACTION.md](COMPACTION.md)):
   force is still a choice: it persists the pin, so the default becomes chosen
   like any other workspace. Once a workspace IS chosen it is immutable after
   the first turn, because a resume must resolve context and paths exactly as
-  the original turn did. While the conversation is still pristine (no turn anywhere — asked of
-  the store, not of the runner's memory) an explicit `cwd` also re-resolves the
-  constitution: nothing has reached a provider, so there is no cached prompt
-  prefix to invalidate. An empty `cwd` is not a choice — it is refused rather
-  than read as the harness root, so omit the key to leave the workspace alone.
+  the original turn did — with one exception: a workspace whose directory has
+  been DELETED (a merged branch's worktree removed while the conversation kept
+  going) is recoverable. Core notices at the next session call that the stored
+  path is not a directory, falls back to the harness root, records the fallback
+  as **unchosen** (`cwdPinned: false`, so it is repinnable again), appends a
+  `workspace-lost` notice to the transcript so the model reads why its earlier
+  paths no longer resolve, and publishes `ev.workspace.opened` for the new tree.
+  `session_info` reports such a workspace as `workspace {root, missing: true,
+  fallback}`, and an empty `cwd` on a dead workspace means "land on the harness
+  root". Worktree `isolation` is cleared to `shared` in the same step: it
+  confines writes to a tree that no longer exists. Immutability protects a
+  resume's identical context; it cannot protect a tree that is gone, and the
+  alternative is a conversation nobody can work in or repair. An explicit `cwd`
+  naming a directory that does not exist is still refused — a removed tree is
+  recoverable, a typo is not a workspace. The one echo that is accepted is the
+  dead path itself: a client started in the removed tree resends its launch
+  directory on every fresh turn, so that request lands on the fallback rather
+  than re-creating the dead end. While the conversation is still
+  pristine (no turn anywhere — asked of the store, not of the runner's memory)
+  an explicit `cwd` also re-resolves the constitution: nothing has reached a
+  provider, so there is no cached prompt prefix to invalidate. An empty `cwd`
+  is not a choice — it is refused rather than read as the harness root, so omit
+  the key to leave the workspace alone (the one exception is the dead workspace
+  above, where it IS the recovery request).
   The `session` status readback reports `cwd` and `cwdPinned`, so a client can
   say which case applies before hitting the refusal. Session runners rewrite
   path-shaped tool arguments at dispatch: bash runs with `cwd` set to the
@@ -2247,6 +2269,27 @@ wins by name, so a checkout is unaffected by the fallback.
 | `skill_install {repo, skill?, global?}` | clone a git repo, copy the chosen SKILL.md tree into `~/.agents/skills` (default) or `<conversation workspace>/.agents/skills` |
 | `skill_remove {name}` | delete a skill from a Niffler-managed directory only |
 
+**Advisory content inspection** (`sdk/niffler/skillcheck.nim`). A skill body
+is machine-written text, so `skill_load`, `skill_resource` and `skill_install`
+run a bounded linear scan over it and report what they saw as a `warnings`
+array (`{kind, detail, line}`) plus one leading line in the result's `text`
+projection — which is both the first thing the model reads and the head a
+client's tool card shows. `skill_install` additionally reports the findings
+**before** the approval gate through `x-harness.advisory` (`skill_advisories`,
+computed from a throwaway clone), so the human sees them in the approval
+prompt itself — see "Pre-approval advisories" above. Four classes: `invisible-unicode` (zero-width, bidi
+overrides, tag characters, variation selectors, stray C0 controls — the stego
+channel), `shell-bootstrap` (a fetched payload piped into `sh`/`bash`/`python`
+etc., or `eval $(curl …)`), `credential-path` (`~/.ssh`, `~/.aws`, …) and
+`hook-config` (mentions of `.claude/settings.json`/`.cursorrules`, which
+Niffler never reads). **Nothing is blocked and `ok` stays true**: the scan is
+pattern evidence, not a verdict — a legitimate installer's SKILL.md documents
+`curl | bash`, so the finding names the line and leaves the judgement to the
+reader. Clean text carries no `warnings` field at all. `skill_install` also
+reports the `commit` it cloned (the depth-1 clone used to leave no record of
+what was installed). `skill_list` and `skill_audit` carry the same `warnings`
+array per entry when there is something to say.
+
 - `skill_search` is a read-only HTTP call to `https://skills.sh/api/search`
   (unauthenticated); it is not gated on approval. It returns at most 20
   hits per call, and `owner` narrows the same query — it is not a separate
@@ -2622,6 +2665,33 @@ without `strict` warns and allows (the warning is on the audit event, not in
 the prompt). The whole preflight runs inside a bounded budget —
 `NIF_HOOKS_GATE_TIMEOUT_MS` (default 2000, clamped 200..10000) — so a hanging
 hook cannot extend a turn beyond it.
+
+### Pre-approval advisories (`x-harness.advisory`)
+
+The advisory content read (skills/MCP, see "Advisory content inspection"
+above) is most useful at the moment a human decides, which is the approval
+prompt — a warning shown only in the transcript arrives after the verdict it
+was meant to inform. A gated tool therefore names a hidden advisory tool on
+its own component (`x-harness.advisory: "skill_advisories"` /
+`"mcp_advisories"`); when core is about to put that call to a human it asks
+the tool (once, bounded by `NIF_ADVISORY_TIMEOUT_MS`, default 3000) and rides
+the reply's findings on the approval request as `advisories: [{kind, detail,
+line}]`. The prompt then shows them **before** the arguments — niffler-tui's
+modal renders a capped `! advisory: <kind> — <detail>` block (5 rows, with the
+overflow named) styled in the theme's warning accent, and the tty prompt
+prints the same lines. The hook `ask` reason rides the same mechanism as
+`hookReason`, so a human sees both.
+
+Three properties, stated rather than implied: the read is **best-effort**
+(absent tool, unreachable component, timeout or malformed reply is silence,
+never a refusal); it is **skipped** when the call will not reach a human
+(auto-approved conversation, task policy, `NIF_AUTO_APPROVE`), so it costs
+nothing on the unattended path; and it is **context only** — it can never
+grant or refuse, the verdict is still the human's. For `skill_install` the
+findings are computed from a throwaway clone of the repo about to be
+installed; for `mcp_add`/`mcp_edit` only the package lookup can exist before
+the probe (the probed descriptions are reported on the result, where the
+server has answered).
 
 **Matching.** `tool` and `command` are globs (`*`, `?`); `paths` matches any
 declared write path; `args` matches named string argument fields; `effect`
@@ -3057,6 +3127,12 @@ tree first).
 - Persisted in the header, restored on resume, mutable between calls, and
   reported as `isolation` on the session status readback and in
   `session_info.workspace`.
+- **A removed worktree clears it.** Isolation confines writes to the
+  conversation's own tree; when that tree is deleted (`git_worktree {op: rm}`,
+  `/worktree rm`) the policy has no subject left. Core falls the conversation
+  back to the harness root and resets `isolation` to `shared` in the same step,
+  rather than leaving a fence pointing at a path that is not there (see
+  [WIRE.md "Workspace loss and recovery"](WIRE.md#workspace-loss-and-recovery-a-dead-cwd)).
 
 `/workspace` (client) shows `writable`, the derived claim set, so what you are
 told is what you have: the fence and the readback are computed by one rule
@@ -3066,7 +3142,8 @@ report starts lying.
 ### What the model is told
 
 `session_info` carries a `workspace` block: `root`, `roots`, `linked`, `branch`,
-`primaryRoot`, `submodule`, `isolation` and `writable`. This is reported from
+`primaryRoot`, `submodule`, `isolation` and `writable` — or `root`, `missing:
+true` and `fallback` when the stored directory is gone. This is reported from
 the **stored header**, not the process cwd, because a runner may have been
 started without one and `session_info` also inspects other conversations. The
 same facts ride private dispatch context (`__workspace`) for components; neither
@@ -3421,6 +3498,32 @@ only re-lists an already-approved server.
 
 A server's own tools appear in the catalog only once its bridge has spawned —
 right after `mcp_add`, or on boot from the restored component record.
+
+**Advisory checks on `mcp_add`/`mcp_edit`** never refuse and never change the
+stored config: findings ride the result's `warnings` array and a leading line
+of its `text`. Two sources: the probed contract's tool and prompt
+descriptions (`invisible-unicode`, `shell-bootstrap`, `credential-path`,
+`hook-config` — the same vocabulary and the same `sdk/niffler/skillcheck.nim`
+rules the skills component uses), and an advisory registry lookup for an
+`npx`/`uvx` package spec (`package-not-found` for a 404, `package-new` under
+`packageMinAgeDays`, `package-stub` for a payload under 1 KiB, and
+`package-install-scripts` when the npm version declares
+`preinstall`/`install`/`postinstall` — the postinstall-stealer shape). The
+lookup runs once per spec BEFORE the probe (which is what downloads the
+package) with a short timeout and is silent on any failure. When the probe
+itself fails (a nonexistent package), the advisory line is prepended to the
+`error` text, since that is the only text the caller sees. The bridge
+additionally strips invisible characters from every advertised tool and prompt
+description (one `warn` log line naming what it removed) so the catalog a
+human reads and the tokens the model reads cannot disagree; the stored record
+keeps the original. Both rules have config in the `mcp.packages` domain
+(`packageCheck`, `packageMinAgeDays`, `packageCheckTimeoutMs`), and the
+lookup is skipped for non-`npx`/`uvx` commands (a local script is not a
+registry package) and can be pointed at a test registry with
+`NIF_MCP_NPM_REGISTRY` / `NIF_MCP_PYPI_REGISTRY`. The package findings are
+also produced **before** the approval gate (`x-harness.advisory` →
+`mcp_advisories`), so a nonexistent or brand-new npx/uvx spec is visible in
+the approval prompt rather than only after the probe.
 
 Adding an MCP server therefore asks for approval twice by design: once for
 the `mcp_add` itself, once for the `core.spawn` it triggers — the human gate
@@ -5280,11 +5383,12 @@ timer starts with the connection and stops at close, and a panicking idle
 handler is logged, never fatal. Prefer it to a component thread whenever
 “every N seconds” is all you need.
 
-Nim's arbitrary-envelope request helper continues pumping only raw tap
-subscriptions while it waits. Tool and event handlers remain non-nested, while
-an observer can timestamp the target request and reply during an
-`observe_request`. Trace durations and expiry use a monotonic clock; displayed
-`at` values remain wall-clock epoch seconds.
+Nim's arbitrary-envelope request helper pumps raw tap subscriptions and serves
+queued calls re-entrantly while it waits (bounded by `maxReentrantDepth`, and
+suppressed inside `withExclusive`), so handlers stack on one thread rather than
+remaining non-nested. An observer can timestamp the target request and reply
+during an `observe_request`. Trace durations and expiry use a monotonic clock;
+displayed `at` values remain wall-clock epoch seconds.
 
 Structured logs publish an event on the exact subject `ev.log.<component>` with
 `{component, level, msg, ctx?, at}`. Levels are `debug`, `info`, `warn`, and
@@ -5457,8 +5561,10 @@ and it is a *pointer*, not the reply:
   `contradicted` / `unverified` with any downgrade), `checkCounts`
   (`contradicted`, `checked`) and — only when a receipt refuted a claim —
   `falseCompletions`. The verdict precedes the prose, so a parent that reads
-  only the summary already knows what did not check out; `agent_status`
-  re-derives it on demand. A verdict only **downgrades** — it never turns a
+  only the summary already knows what did not check out; it is written onto the
+  terminal `agentjob` record in the same write as the status, so a poller never
+  sees a settled job without its check, and `agent_status` re-derives it on
+  demand when absent. A verdict only **downgrades** — it never turns a
   settlement into a failure — and a prose-only or advisory child carries no
   check (see
   [WIRE.md](WIRE.md#completion-claims-toolreceipt-false_completions)).
@@ -5771,9 +5877,12 @@ make build
 ## The store
 
 `store` is a component like any other — a document store over the bus with
-`put` / `get` / `list` / `search` / `del` and rev-based optimistic concurrency
-(`put` accepts `expectRev` and fails with `rev-conflict` on mismatch). Every
-engine registers a hidden `selftest` tool — a real
+`put` / `put_many` / `get` / `list` / `search` / `del` and rev-based optimistic concurrency
+(`put` accepts `expectRev` and fails with `rev-conflict` on mismatch). `put_many`
+writes a batch of documents of one kind in a single transaction (all or nothing,
+same `expectRev` rules per entry) — a hidden engine-internal tool so a bulk copy
+(a fork's transcript) is one round trip per batch instead of one per document.
+Every engine registers a hidden `selftest` tool — a real
 put/get/rev/list/`del` roundtrip that `/doctor` can call.
 `put`, `get`, `list` and `search` are on-demand tools; `del` is hidden — core deletes
 records, the model cannot. `put` also carries `x-harness.sessionId`, which is

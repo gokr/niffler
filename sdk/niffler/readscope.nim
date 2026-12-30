@@ -21,7 +21,7 @@
 ##  - It only covers readers that call it. A component that reads files without
 ##    asking is unaffected until it is updated.
 
-import std/[os, osproc, strutils]
+import std/[os, strutils]
 
 const MaxMasks = 4096
 
@@ -79,7 +79,7 @@ proc maskRefusal*(path: string): string =
     " is an operator-masked path (NIF_BASH_SANDBOX_MASKS) — its contents are " &
     "not exposed to tools by policy; ask the operator to unmask it if needed"
 
-proc dropMaskedLines*(output, separator = ":"): string =
+proc dropMaskedLines*(output = ":"; separator = ":"): string =
   ## Filter a line-oriented command's output (path-prefixed, e.g. rg's
   ## `path:line:match`) by removing every line whose path component is masked.
   ##

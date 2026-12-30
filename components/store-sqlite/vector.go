@@ -452,10 +452,17 @@ func syncVectorIndex(db *sql.DB) (bool, error) {
 // caller's transaction — the rowid lookup mirrors indexDoc, because a vector
 // row is keyed by the document's own rowid (one table entry per document,
 // whatever its kind).
-func indexVectorRow(tx *sql.Tx, kind, id string, value []byte) error {
+//
+// instance_id is part of the lookup, as in indexDoc: without it this was a
+// FULL SCAN of the covering primary-key index on every single put, which
+// measured ~20 ms per document on a 1.5 GB store (a 256-doc put_many took
+// 5.5 s instead of 50 ms — and the fork copy of a long transcript was slow
+// for this reason, not for the round trips alone).
+func indexVectorRow(tx *sql.Tx, instance, kind, id string, value []byte) error {
 	var rowid int64
-	if err := tx.QueryRow(`SELECT rowid FROM docs WHERE kind = ? AND id = ?`,
-		kind, id).Scan(&rowid); err != nil {
+	if err := tx.QueryRow(
+		`SELECT rowid FROM docs WHERE instance_id = ? AND kind = ? AND id = ?`,
+		instance, kind, id).Scan(&rowid); err != nil {
 		return fmt.Errorf("vector index lookup: %w", err)
 	}
 	return indexVector(tx, rowid, kind, id, value)

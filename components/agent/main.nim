@@ -582,15 +582,39 @@ proc forkHistory(parent, child: string; mode: string, lastK,
   if plan.records.len == 0:
     return (false, "nothing to fork: the selection excluded every record",
             0, "", 0)
+  # Write the copied records in BATCHES (store put_many: one transaction per
+  # batch, all or nothing). One put per message cost ~28 ms each — a 3355-
+  # message transcript took 66-96 s, which outran every client's 10 s
+  # control budget on `/worktree add` (the tui removed the tree while the
+  # copy kept going). Batches are capped by count AND by serialized size so
+  # one request stays far below the 8 MiB bus payload (a single long
+  # message can be hundreds of KB).
+  const forkBatchDocs = 256
+  const forkBatchBytes = 3 * 1024 * 1024
+  var batch: seq[tuple[id: string, value: JsonNode, expectRev: int]]
+  var batchBytes = 0
   var seqNo = 0
+  proc flushBatch(): string =
+    if batch.len == 0: return ""
+    try:
+      discard comp.storePutMany("message", batch, timeoutMs = 30_000)
+    except CatchableError as e:
+      return "cannot seed the child's history (store unreachable): " & e.msg
+    batch.setLen(0)
+    batchBytes = 0
+    ""
   for rec in plan.records:
     inc seqNo
-    try:
-      discard comp.storePut("message", child & ":" & align($seqNo, 6, '0'),
-                            rec, timeoutMs = 10_000)
-    except CatchableError as e:
-      return (false, "cannot seed the child's history (store " &
-                     "unreachable): " & e.msg, 0, "", 0)
+    let recBytes = ($rec).len + 64    # JSON-encoded size, plus envelope
+    if batch.len >= forkBatchDocs or
+        (batch.len > 0 and batchBytes + recBytes > forkBatchBytes):
+      let err = flushBatch()
+      if err.len > 0: return (false, err, 0, "", 0)
+    batch.add((id: child & ":" & align($seqNo, 6, '0'), value: rec,
+               expectRev: 0))
+    batchBytes += recBytes
+  let err = flushBatch()
+  if err.len > 0: return (false, err, 0, "", 0)
   # The cut ends at the last record of the last kept block.
   let upto = msgs[keep[^1].stop - 1].id
   return (true, "", seqNo, upto, plan.skipped)
@@ -2112,7 +2136,13 @@ let peerForkSchema = toolSchema(%*{
   "fork": {"type": ["boolean", "object"]}
 }, required = @["source", "cwd"],
    description = "Client-only: seed a peer conversation from completed history, without running a turn or supervising it. Open the returned session with its cwd next.")
-peerForkSchema["x-harness"] = %*{"hidden": true, "effect": "write"}
+# timeoutMs: the copy is a store write per batch over the whole completed
+# history — a 3355-message transcript took 66-96 s with per-doc puts, and
+# any client that awaits agent_fork directly must not apply the 10 s
+# control-plane norm (a `/worktree add` on a long conversation gave up at
+# 10 s, removed the tree, and left the fork as an orphan conversation).
+peerForkSchema["x-harness"] = %*{"hidden": true, "effect": "write",
+                                 "timeoutMs": 300000}
 discard comp.tool("agent_fork", peerForkSchema,
   proc(c: Component, args: JsonNode): JsonNode =
     let source = args{"source"}.getStr("").strip()

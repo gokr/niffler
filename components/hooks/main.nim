@@ -82,7 +82,7 @@ proc alreadyFired(envelopeId, command: string): bool =
   if key in firedRingSeq: return true
   firedRingSeq.add(key)
   if firedRingSeq.len > firedRing:
-    firedRingSeq.delete(0, firedRingSeq.len - firedRing - 1)
+    firedRingSeq.delete(0 .. firedRingSeq.len - firedRing - 1)
   return false
 
 type

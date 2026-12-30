@@ -205,7 +205,8 @@ proc newGoalRecord*(objective: string; constraints, acceptance: seq[string];
   result.updatedBy = by
 
 proc patchedGoalRecord*(base: GoalRecord; objective = "";
-                        constraints, acceptance: seq[string] = @[];
+                        constraints: seq[string] = @[];
+                        acceptance: seq[string] = @[];
                         status = ""; by: GoalUpdatedBy; at: float): GoalRecord =
   ## Apply a partial update. Empty strings and empty seqs mean "unchanged" —
   ## a caller that wants to CLEAR a list says so with `status`, not by sending

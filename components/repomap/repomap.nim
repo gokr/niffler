@@ -6,7 +6,7 @@
 ## lsp documentSymbol output. Token estimate is chars/4: deterministic and
 ## honest enough for a budget that is itself a heuristic.
 
-import std/[algorithm, sets, strutils, tables]
+import std/[algorithm, sets, strutils]
 import tags, score
 
 const

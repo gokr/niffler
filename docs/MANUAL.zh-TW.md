@@ -823,7 +823,7 @@ Core 會監看一段會話使用了模型 context window 的多少，並以*極�
   （每回合的 LLM 回合數，1–`NIF_MAX_TURN_ROUNDS`，收窄硬性上限）、
   `maxCalls`（每回合的工具分派總數，1-500——每次分派嘗試都計數，無論成功或錯誤），以及 `maxTokens`（每回合累計的 provider 回報 token 數，在每個新回合前檢查）。
   預算耗盡會以 budget-exhausted 錯誤結束該回合——subagent 驅動程式（`agent_run`/`agent_spawn`）會將其呈現為失敗，而非文字回覆。
-- `cwd` 釘住會話的**工作區**：`NIF_ROOT` 內一個既存的目錄（相對路徑會對根目錄解析），並持續保存於標頭中，使續接的 runner 以相同方式解析 context 與路徑。一旦跑過使用者回合，工作區即不可變。當會話仍處原始狀態（尚無使用者回合）時，後續帶有明確 `cwd` 的呼叫可以重新釘住它並重新解析 constitution——尚無任何內容到達 provider，因此沒有需要失效的快取提示前綴；於是在第一則訊息之前就釘住 model 或 provider 的用戶端，仍然會落在其啟動目錄所選擇的那個工作區。Session runner 會在分派時改寫路徑形狀的工具引數：bash 以 `cwd` 設為工作區執行，edit/grep/read 在該處解析相對路徑，git 工具則以工作區 repo 為範圍。當工作區與根目錄不同時，system prompt 元件會附加一則工作區通知。預設工作區即 `NIF_ROOT` 本身。
+- `cwd` 釘住會話的**工作區**：`NIF_ROOT` 內一個既存的目錄（相對路徑會對根目錄解析），並持續保存於標頭中，使續接的 runner 以相同方式解析 context 與路徑。一旦跑過使用者回合，工作區即不可變——唯一例外是工作區目錄已被刪除（例如剛合併的分支的 worktree 被移除）：此時 core 識別到該路徑已不是目錄，退回 harness 根，並把這次退回記為**未選擇**（`cwdPinned: false`，因此可以再次釘住），同時向記錄追加一則 `workspace-lost` 通知，讓模型讀到先前的路徑為何不再解析；worktree `isolation` 也同時重設為 `shared`。明確指定的 `cwd` 若指向不存在的目錄，仍會被拒絕；唯一接受的回音是那個已死路徑本身（在已移除的目錄中啟動的用戶端，每個新回合都會重送自己的啟動目錄，因此該請求會落到退回後的工作區，而不是重新製造死路）。當會話仍處原始狀態（尚無使用者回合）時，後續帶有明確 `cwd` 的呼叫可以重新釘住它並重新解析 constitution——尚無任何內容到達 provider，因此沒有需要失效的快取提示前綴；於是在第一則訊息之前就釘住 model 或 provider 的用戶端，仍然會落在其啟動目錄所選擇的那個工作區。Session runner 會在分派時改寫路徑形狀的工具引數：bash 以 `cwd` 設為工作區執行，edit/grep/read 在該處解析相對路徑，git 工具則以工作區 repo 為範圍。當工作區與根目錄不同時，system prompt 元件會附加一則工作區通知。預設工作區即 `NIF_ROOT` 本身。
 - 每次 chat 呼叫後，core 會記錄 prompt token，並使用 `usage.total_tokens`（或 prompt + completion 後備）作為當前最佳佔用量。Provider、model、context、佔用量與覆寫也會鏡射進會話標頭，因此計量器無需載入整份逐字稿即可在重啟後存續。
 - Core 會發出 `ev.session.<id>.status`，帶有已解析的 provider/model/context 與當前 `usedTokens`；用戶端直接呈現 `usedTokens / context`。
   當 provider 回報快取的輸入（`prompt_tokens_details.cached_tokens`）時，status 事件也會攜帶該會話的累計快取拆分為 `cache {prompt, read, hitRate}`（prompt 與快取 token 的加總，比率以百分比表示）；會話標頭以 `cachePrompt`、`cacheRead` 與 `cacheHitRate` 保留相同數字。由於 prompt 前綴已凍結，第一次請求後多數 prompt token 應已被快取，因此偏低的比率是值得留意的訊號（web UI 在每則訊息顯示 `⚡ <cached>/<prompt> cached`，並在 `/info` 顯示累計拆分；TUI 在其標頭顯示 `cache NN%` 標籤，並在 `/status` 顯示相同拆分）。
@@ -1095,6 +1095,8 @@ Bundled skill（`todo-markdown`——將 todo 狀態保存在 repo 的 TODO.md�
 | `skill_audit` | 磁碟上每個 SKILL.md 的唯讀、未合併清單——外加僅由編譯進的後備提供的名稱（dir `(baked)`）：標示每個名稱的作用中勝出者與每個被遮蔽/無效的副本（無效 = 無法讀取的 SKILL.md、無法解析的 frontmatter，或即使退回目錄名稱後仍無名稱——省略 `name:` 的 SKILL.md 會以其目錄名稱被接受；探索結果會在 `skill_list` 中合併，因此遮蔽只在此處可見） |
 | `skill_install {repo, skill?, global?}` | clone 一個 git repo，將選定的 SKILL.md 樹複製到 `~/.agents/skills`（預設）或 `<conversation workspace>/.agents/skills` |
 | `skill_remove {name}` | 僅從 Niffler 管理的目錄刪除 skill |
+
+**內容檢查（建議性）**（`sdk/niffler/skillcheck.nim`）。skill 正文是機器撰寫的文字，因此 `skill_load`、`skill_resource` 與 `skill_install` 會對它做一次有界線性掃描，並把發現回報為 `warnings` 陣列（`{kind, detail, line}`），外加結果 `text` 投影開頭的單獨一行——這既是模型最先讀到的東西，也是用戶端工具卡片顯示的開頭。四類發現：`invisible-unicode`（零寬、雙向覆寫、tag 字元、變體選擇符、游離 C0 控制符——隱寫通道）、`shell-bootstrap`（把抓取到的載荷透過管線送入 `sh`/`bash`/`python` 等，或 `eval $(curl …)`）、`credential-path`（`~/.ssh`、`~/.aws` 等）與 `hook-config`（提及 `.claude/settings.json`/`.cursorrules`，Niffler 從不讀取它們）。**不會阻擋任何東西，`ok` 維持 true**：掃描只是模式證據，不是判決——合法安裝器的 SKILL.md 會記載 `curl | bash`，所以發現會指出行號，把判斷留給讀者。乾淨文字完全沒有 `warnings` 欄位。`skill_install` 也會回報它所 clone 的 `commit`（深度 1 clone 先前沒有留下安裝了什麼的記錄）。`skill_list` 與 `skill_audit` 在有事可說時也按條目攜帶相同的 `warnings` 陣列。
 
 - `skill_search` 是對 `https://skills.sh/api/search`
   的唯讀 HTTP 呼叫（未驗證）；它不受核准管制。每次呼叫最多回傳 20
@@ -1610,6 +1612,11 @@ manager 擁有除了快取以外的每一個欄位：當伺服器漂移時，bri
 | `mcp_search` | 以關鍵字查詢官方 MCP Registry 的伺服器（唯讀）；為可安裝的 npm/PyPI 項目回傳可直接使用的 `mcp_add` 引數 |
 
 伺服器自身的工具只有在它的 bridge 已 spawn 之後才會出現在目錄中——就在 `mcp_add` 之後，或在開機時從還原的元件記錄而來。
+
+
+**核准前的建議性發現（`x-harness.advisory`）。** 上述建議性內容檢查在人類做決定的那一刻最有價值，而那一刻就是核准提示。因此受閘門管制的工具會在自己的元件上指定一個隱藏的建議工具（`x-harness.advisory: "skill_advisories"` / `"mcp_advisories"`）；當 core 即將把該呼叫交給人類時，它會詢問該工具一次（受 `NIF_ADVISORY_TIMEOUT_MS` 約束，預設 3000），並把發現作為 `advisories: [{kind, detail, line}]` 攜帶在核准請求上。niffler-tui 的對話框會在引數**之前**渲染一個截斷的 `! advisory: <kind> — <detail>` 區塊（5 列，溢出會被指明），tty 提示列印同樣的行。該讀取是盡力而為的（工具缺失、元件不可達、逾時或回覆格式錯誤都是沉默，絕不是拒絕）；當呼叫不會到達人類時（自動核准、任務策略、`NIF_AUTO_APPROVE`）會被跳過；它只是上下文——絕不能授權或拒絕。
+
+**`mcp_add`/`mcp_edit` 上的建議性檢查**從不拒絕，也從不改變已儲存的設定：發現會攜帶在結果的 `warnings` 陣列以及其 `text` 的開頭一行中。兩個來源：被探測契約的工具與提示描述（`invisible-unicode`、`shell-bootstrap`、`credential-path`、`hook-config`——與 skills 元件相同的詞彙與相同的 `sdk/niffler/skillcheck.nim` 規則），以及針對 `npx`/`uvx` 套件規格的建議性 registry 查詢（404 時為 `package-not-found`，低於 `packageMinAgeDays` 時為 `package-new`，載荷不足 1 KiB 時為 `package-stub`，npm 版本宣告了 `preinstall`/`install`/`postinstall` 時為 `package-install-scripts`——即 postinstall 竊取器的形態）。查詢在探測之前對每個規格執行一次（探測才會下載套件），逾時很短，任何失敗都靜默。當探測本身失敗（套件不存在）時，建議行會前置到 `error` 文字，因為那是呼叫方唯一能看到的文字。橋也會在公布每個工具與提示描述之前剝除不可見字元（並記錄一行 `warn` 指明移除了什麼），這樣人類讀的目錄與模型讀的 token 不會不一致；儲存記錄保留原文。這兩條規則在 `mcp.packages` 域中有設定（`packageCheck`、`packageMinAgeDays`、`packageCheckTimeoutMs`），非 `npx`/`uvx` 命令跳過查詢（本機腳本不是 registry 套件），可用 `NIF_MCP_NPM_REGISTRY` / `NIF_MCP_PYPI_REGISTRY` 指向測試 registry。
 
 因此，新增 MCP 伺服器在設計上會要求兩次核准：一次是 `mcp_add`
 本身，一次是它所觸發的 `core.spawn`——這是對改變 harness 形狀的人工閘門（docs/ARCHITECTURE.md）。`mcp_edit` 同樣要求兩次（編輯，然後重新 spawn），而 `mcp_remove` 也要求兩次（移除，然後 `core.remove`）。
@@ -2757,7 +2764,7 @@ API 是對映的；*執行模型* 是各執行時自身的，因此契約依 SDK
 
 三者共通：在 connect/run 之前註冊，每個元件一個處理常式（第二次註冊會取代第一個），間隔下限為 10ms，計時器隨連線啟動並在關閉時停止，而恐慌的閒置處理常式會被記錄，絕不致命。當你只需要「每 N 秒」時，優先使用它而非元件執行緒。
 
-Nim 的任意信封請求輔助程式在等待時只會繼續泵送原始 tap 訂閱。工具與事件處理常式保持非巢狀，而觀察者可以在 `observe_request` 期間為目標請求與回覆加上時間戳。追蹤持續時間與過期使用單調時鐘；顯示的 `at` 值仍為牆鐘 epoch 秒。
+Nim 的任意信封請求輔助程式在等待時會泵送原始 tap 訂閱並重入地服務排隊的呼叫（受 `maxReentrantDepth` 限制，且在 `withExclusive` 內被抑制），因此處理常式在同一執行緒上堆疊，而非保持非巢狀。觀察者可以在 `observe_request` 期間為目標請求與回覆加上時間戳。追蹤持續時間與過期使用單調時鐘；顯示的 `at` 值仍為牆鐘 epoch 秒。
 
 結構化日誌會以 `{component, level, msg, ctx?, at}` 在確切主體 `ev.log.<component>` 上發佈事件。等級為 `debug`、`info`、`warn` 與 `error`。`NIF_LOG_LEVEL` 預設為 `info`，並在每個 SDK 中於發佈前抑制較低等級。無效的發出等級會失敗；無效的閾值會退回 `info`。
 

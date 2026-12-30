@@ -3765,11 +3765,11 @@ proc attemptCompaction*(ct: CoreTools, p: var Persister,
   # a summarizer that only sees the covered messages can paraphrase the
   # objective, and three generations of paraphrase is drift.
   var goalObjective = ""
-  block:
+  block goalContext:
     # Local catalog check before the round trip — see drainGoal's note. A
     # compaction is rare, but the same rule holds: never pay a timeout to
     # discover an optional component is absent.
-    if ct.cat.toolSchema("goal_context") == nil: break
+    if ct.cat.toolSchema("goal_context") == nil: break goalContext
     try:
       let ctx = ct.dispatchSubjectCall("svc.goal.call", "goal_context",
         %*{"__session": {"session": p.convId}, "baseline": false}, 4000)
@@ -4538,7 +4538,15 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
     # retries stay inside it). The overflow-recovery attempt is per logical
     # request, independent of the transient budget.
     let requestId = newId()
-    var overflowRecovered = false
+    # §6.5 bounded overflow recovery, per logical request. TWO attempts, and
+    # the second exists because the first can be fooled by our own measure:
+    # attempt 1 may only clamp the reply budget (or trust an estimate that
+    # under-counts the provider's tokenizer, which is what the refusal means),
+    # so a retry refused again FORCES a reduction with real headroom instead of
+    # re-sending a near-identical prompt. After the second, a refusal is
+    # terminal — the frozen prefix alone does not fit — never a loop.
+    const maxOverflowAttempts = 2
+    var overflowAttempts = 0
     let retryPolicy = retryPolicyFromEnv()
     while true:
       var failMsg = ""
@@ -4581,12 +4589,16 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
         let klass = classifyLlmError(e.msg)
         if cancelled:
           failMsg = "cancelled by request"
-        elif klass == lfcOverflow and not overflowRecovered:
+        elif klass == lfcOverflow and overflowAttempts < maxOverflowAttempts:
           # §6.5 bounded overflow recovery: the adapter normalized the
           # failure to a stable class (no substring guessing here); write
           # the receipt, reduce, and retry the same logical request exactly
           # once. dsh's rule: durable progress authorizes the retry.
-          overflowRecovered = true
+          inc overflowAttempts
+          let forced = overflowAttempts > 1
+            ## The retry we validated came back refused too: our measure said
+            ## it fit and the provider disagreed, so it under-counts. Reduce
+            ## against real headroom instead of trusting the same number.
           writeContextReceipt(p, requestId, "context-overflow", "attempted",
                               e.msg)
           let beforeOverflow = estimateTokens(messages) + toolTokens
@@ -4629,6 +4641,32 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
                   "estimatedTokens": localCount,
                   "calib": p.calib,
                   "note": "provider-counted prompt tokens from the refusal correct the local estimate before recovery measures the candidate"})
+          # A REPEAT REFUSAL proves our measure UNDER-COUNTS: the retry we
+          # validated came back refused too, and a refusal that carries no
+          # provider count left `calib` where it was. Scale the estimate up by
+          # the measured under-count of code-dense history on a real tokenizer
+          # (chars/4 packs ~14% more; the DeepSeek lane measured 729,345
+          # provider tokens against a 641k estimate) so that every rung below —
+          # and the clamp — prices the candidate in a scale that can actually
+          # fit. Without this the second attempt clamps the reply budget again
+          # and re-sends essentially the same prompt.
+          # Live case (conv-1793975231151599104-723347-1181): a 524,288-token
+          # provider answered only `{"error":"Context limit exceeded"}` — no
+          # counts — and the turn ended terminal twice with ~650k tokens of
+          # history still in hand.
+          if forced and measured <= 0:
+            let localCount = estimateTokens(messages) + toolTokens
+            let under = max(localCount div 7, 1)
+            let raised = min(p.calib + under, max(p.ctxSize, localCount + under))
+            if raised > p.calib:
+              p.calib = raised
+              if onEvent != nil:
+                onEvent("context", %*{
+                  "sessionId": p.convId, "turnId": turnId,
+                  "reason": "calib:refusal",
+                  "estimatedTokens": localCount,
+                  "calib": p.calib,
+                  "note": "the retry was refused again without a provider count — the estimate provably under-counts, so recovery measures the candidate in a raised scale"})
           # CHEAPEST RUNG FIRST: whose budget is over the line?
           #
           # A provider sums prompt + max_tokens against its limit, so a refusal
@@ -4646,8 +4684,18 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
           # problem and the ladder below has to reduce it.
           var clampedForRetry = 0
           var promptTokens = estimateTokens(messages) + toolTokens + p.calib
-          if ceiling > 0 and promptTokens + minCompletionTokens <= ceiling:
-            clampedForRetry = ceiling - promptTokens
+          # Keep a margin below the ceiling. The estimate behind `promptTokens`
+          # can under-count the provider's tokenizer by a few percent, and a
+          # clamp that lands exactly ON the ceiling overflows by that error
+          # (live: 657,335 prompt + 391,641 clamped completion = 1,048,976
+          # against a 1,048,576 window — refused for 400 tokens). The llm
+          # component's fitOutput keeps the same shape of margin
+          # (window/128 + 512).
+          let clampMargin = if ceiling > 0: max(ceiling div 128 + 512, 512)
+                            else: 0
+          if ceiling > 0 and
+              promptTokens + minCompletionTokens + clampMargin <= ceiling:
+            clampedForRetry = ceiling - promptTokens - clampMargin
             # Book it too, so ordinary admission prices the NEXT request with the
             # reserve that actually fits (ctxOutput drives outputReserve).
             p.ctxOutput = clampedForRetry
@@ -4821,7 +4869,7 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
           continue
         else:
           if klass == lfcOverflow:
-            # the recovery retry itself overflowed again — terminal, persisted
+            # the recovery attempts are spent — terminal, persisted
             writeContextReceipt(p, requestId, "context-overflow", "terminal",
                                 e.msg)
           failMsg = "llm error: " & e.msg
@@ -4834,7 +4882,7 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
         turnError = failMsg
         finishTurn("error", err = failMsg)
         return failMsg
-    if overflowRecovered:
+    if overflowAttempts > 0:
       # the retried logical request succeeded — close out the receipt (§6.5)
       writeContextReceipt(p, requestId, "context-overflow", "recovered", "")
     ct.cat.pump()
