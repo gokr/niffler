@@ -445,8 +445,8 @@ way. Beyond `.call` a runner serves five per-conversation subjects, each
 carrying the same session id: `.steer`
 (mid-turn steering), `.advise` (expert advice, answered from the idle slot),
 `.map` (repo-map auto-append), `.diag` (asynchronous diagnostics pushed by
-`edit`) and `.tool` (the nested session-call proxy used by fabric and
-subagents).
+`edit`), `.memory` (bounded memory recall, appended as history) and `.tool`
+(the nested session-call proxy used by fabric and subagents).
 
 Deleting a conversation is one gated core tool, hidden from the LLM:
 `conversation_delete` stops that conversation's runner first (a live turn

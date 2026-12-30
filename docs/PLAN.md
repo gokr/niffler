@@ -20,15 +20,13 @@ behavior.
 ## Baseline
 
 Reconciled against the `fix-prs` tree at `5d56d0d` (2026-11-17, after
-`v0.5.0`) — **which is not `main`**. `main` is `a019a7a`, and it lacks two
-verified commits this tree carries: `b360171` (workspace-loss recovery) and
-`5d56d0d` (memory's config-owner wiring), while carrying 12 commits this tree
-lacks. Everything below is therefore accurate for the `fix-prs` tree and must be
-re-read after those two land (or are dropped): the memory items marked
-"implemented" depend on `5d56d0d`, and the workspace-recovery item depends on
-`b360171`. This is source and recorded-test status, not a fresh runtime
-certification or evidence that a remote worker has been updated. Active worktree
-branches are independent and are not counted as merged until they land on main.
+`v0.5.0`). Both commits that reconciliation flagged as missing from `main` —
+`b360171` (workspace-loss recovery) and `5d56d0d` (memory's config-owner
+wiring) — have since landed on `main`, so the memory items marked "implemented"
+and the workspace-recovery summary below are current for `main`. This is source
+and recorded-test status, not a fresh runtime certification or evidence that a
+remote worker has been updated. Active worktree branches are independent and
+are not counted as merged until they land on main.
 
 ## Current priorities
 
@@ -74,7 +72,7 @@ remain open; see [INSTALL-SIMPLIFICATION.md](INSTALL-SIMPLIFICATION.md).
 One Nim process serves a component's `svc.<name>.call` queue group on a single
 thread, so a handler that waits held every other session's call to that
 component. Measured before the fix: an `echo` sat 2.86 s behind a `sleep 3` in
-`bash`. Shipped (branch `fix/nim-pump`):
+`bash`. Shipped on `main`:
 
 - **The Nim SDK pumps while a handler waits.** `procutil.runCmd`'s wait loop
   calls a process-global `onWait` hook that `run()` installs (`pumpTaps` +
