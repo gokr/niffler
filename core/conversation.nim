@@ -3742,6 +3742,17 @@ proc attemptCompaction*(ct: CoreTools, p: var Persister,
       "maxLlmCalls": cfg.maxLlmCalls,
       "maxTotalInputTokens": (if target > 0: %(target * cfg.maxLlmCalls)
                                else: newJNull()),
+      # The PER-CALL input ceiling the compactor must fit every auxiliary
+      # request into — the model's own window. Without it the only bound was
+      # the TOTAL below (`target * maxLlmCalls`, four times a 458,752 target on
+      # a 524,288 window), so a 1.29M-token covered span went out as ONE
+      # request, the provider refused it, and compaction could never commit
+      # (conv-1798508748574757888-1945044-80, twice, with ~900k tokens of
+      # droppable tool results in the span). The compactor subtracts what it
+      # itself adds (fixed prefix, tool schemas, reply reserve), because it is
+      # the only side that knows the rendered instruction's size.
+      "maxInputTokensPerCall": (if p.ctxSize > 0: %p.ctxSize
+                                else: newJNull()),
       "maxTotalOutputTokens": cfg.maxSummaryTokens * cfg.maxLlmCalls,
       "timeoutMs": cfg.timeoutMs,
       # The bounds validateCandidate ENFORCES on the returned checkpoint. The
@@ -4641,20 +4652,51 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
                   "estimatedTokens": localCount,
                   "calib": p.calib,
                   "note": "provider-counted prompt tokens from the refusal correct the local estimate before recovery measures the candidate"})
-          # A REPEAT REFUSAL proves our measure UNDER-COUNTS: the retry we
-          # validated came back refused too, and a refusal that carries no
-          # provider count left `calib` where it was. Scale the estimate up by
-          # the measured under-count of code-dense history on a real tokenizer
-          # (chars/4 packs ~14% more; the DeepSeek lane measured 729,345
-          # provider tokens against a 641k estimate) so that every rung below —
-          # and the clamp — prices the candidate in a scale that can actually
-          # fit. Without this the second attempt clamps the reply budget again
-          # and re-sends essentially the same prompt.
-          # Live case (conv-1793975231151599104-723347-1181): a 524,288-token
-          # provider answered only `{"error":"Context limit exceeded"}` — no
-          # counts — and the turn ended terminal twice with ~650k tokens of
-          # history still in hand.
-          if forced and measured <= 0:
+          # A refusal that names NO count still states one thing we can price
+          # against, and it is a hard fact rather than a guess: the provider
+          # refused THIS request because its prompt plus the reply budget we
+          # asked for exceeded its ceiling. So its count for the messages is
+          # at least `ceiling - requestedReply` — a LOWER BOUND on the number
+          # the next attempt will be billed, derived from the refusal itself.
+          # Without it, an estimator that under-counts (chars/4 packs ~14%
+          # more on code-dense history) sees a candidate that "fits", the
+          # ladder stands down, and the retry is byte-identical — which is how
+          # conv-1798508748574757888-1945044-80 died twice with ~1.2M tokens of
+          # history still in hand and 900k of it droppable: the refusal carried
+          # only `{"error":"Context limit exceeded"}`, so `calib` stayed 0 and
+          # every rung measured in a scale the provider had just contradicted.
+          if measured <= 0 and ceiling > 0:
+            let requestedReply =
+              if llmArgs{"maxTokens"} != nil and
+                  llmArgs{"maxTokens"}.kind == JInt:
+                llmArgs{"maxTokens"}.getInt(0)
+              else: p.ctxOutput
+            if requestedReply > 0 and requestedReply <= ceiling:
+              let localCount = estimateTokens(messages) + toolTokens
+              let floorCount = ceiling - requestedReply
+              let offset = floorCount - localCount
+              if offset > p.calib:
+                p.calib = min(offset, max(p.ctxSize, floorCount))
+                if onEvent != nil:
+                  onEvent("context", %*{
+                    "sessionId": p.convId, "turnId": turnId,
+                    "reason": "calib:refusal",
+                    "estimatedTokens": localCount,
+                    "calib": p.calib,
+                    "note": "the refusal named no count, but it refused prompt + " &
+                            "the requested reply budget against its ceiling — " &
+                            "the provider's count is at least that remainder, " &
+                            "so recovery measures the candidate in a scale that " &
+                            "can actually fit"})
+          # A REPEAT REFUSAL proves our measure UNDER-COUNTS even when the
+          # refusal named no ceiling at all (so the remainder rule above could
+          # not run): the retry we validated came back refused too. Scale the
+          # estimate up by the measured under-count of code-dense history on a
+          # real tokenizer (chars/4 packs ~14% more; the DeepSeek lane measured
+          # 729,345 provider tokens against a 641k estimate) so that every rung
+          # below — and the clamp — prices the candidate in a scale that can
+          # actually fit.
+          if forced and measured <= 0 and ceiling <= 0:
             let localCount = estimateTokens(messages) + toolTokens
             let under = max(localCount div 7, 1)
             let raised = min(p.calib + under, max(p.ctxSize, localCount + under))
@@ -4693,21 +4735,39 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
           # (window/128 + 512).
           let clampMargin = if ceiling > 0: max(ceiling div 128 + 512, 512)
                             else: 0
+          # The reply budget this request actually carries: an explicit
+          # `maxTokens` from an earlier attempt, else the resolved output cap.
+          # `chat {maxTokens}` only ever LOWERS the provider default, so a
+          # "clamp" to a value at or above this one changes nothing at all —
+          # and counting it as an improvement is what let the runner resend a
+          # byte-identical request after a refusal (conv-1798508748574757888
+          # with 445k estimated: the clamp computed ~74k against a 65536 cap,
+          # "clamped", and retried the same prompt).
+          let effectiveReply =
+            if llmArgs{"maxTokens"} != nil and
+                llmArgs{"maxTokens"}.kind == JInt:
+              llmArgs{"maxTokens"}.getInt(0)
+            else: p.ctxOutput
           if ceiling > 0 and
               promptTokens + minCompletionTokens + clampMargin <= ceiling:
-            clampedForRetry = ceiling - promptTokens - clampMargin
-            # Book it too, so ordinary admission prices the NEXT request with the
-            # reserve that actually fits (ctxOutput drives outputReserve).
-            p.ctxOutput = clampedForRetry
-            llmArgs["maxTokens"] = %clampedForRetry
-            if onEvent != nil:
-              onEvent("context", %*{
-                "sessionId": p.convId, "turnId": turnId,
-                "reason": "reserve:clamped",
-                "reserveTokens": clampedForRetry,
-                "promptTokens": promptTokens,
-                "context": ceiling,
-                "note": "the prompt fits what the provider accepts; clamped the reply budget and kept every message"})
+            let room = ceiling - promptTokens - clampMargin
+            # Only a clamp that genuinely lowers the reply budget is a
+            # different request; otherwise the prompt itself is the problem
+            # and the ladder below has to reduce it.
+            if effectiveReply <= 0 or room < effectiveReply:
+              clampedForRetry = room
+              # Book it too, so ordinary admission prices the NEXT request with the
+              # reserve that actually fits (ctxOutput drives outputReserve).
+              p.ctxOutput = clampedForRetry
+              llmArgs["maxTokens"] = %clampedForRetry
+              if onEvent != nil:
+                onEvent("context", %*{
+                  "sessionId": p.convId, "turnId": turnId,
+                  "reason": "reserve:clamped",
+                  "reserveTokens": clampedForRetry,
+                  "promptTokens": promptTokens,
+                  "context": ceiling,
+                  "note": "the prompt fits what the provider accepts; clamped the reply budget and kept every message"})
           # Unknown capacity and a refusal that carries no parseable window:
           # admission stands down, so checkContext below would pass the
           # candidate unchanged and the retry would be byte-identical — a

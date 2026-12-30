@@ -103,6 +103,7 @@ SQLITE_VEC_INC = shim="$${TMPDIR:-/tmp}/niffler-sqlite-inc"; mkdir -p "$$shim"; 
         test-models test-embed-chain test-provider test-observe test-logfile test-hooks test-hooks-veto test-hookpolicy-unit test-core test-discover test-cli test-jev test-von \
         test-systemprompt test-grep test-git test-edit test-expert test-mcp test-uireg test-heartbeat test-fleet-admission test-taskpolicy test-codingartifact test-server-lifecycle test-fleet \
         test-retry-unit test-ctx-accounting test-context-status test-compaction \
+        test-compaction-pack \
         test-arbitration test-approval-breaker test-core-config \
         test-toolpair-unit test-toolpair-heal test-dotenv test-dotenv-ts \
         test-autostart test-smoke smoke clean gotest \
@@ -810,6 +811,11 @@ test-hooks-veto: build var/bin/test_t_hooks_veto
 	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_hooks_veto
 test-hookpolicy-unit: var/bin/test_t_hookpolicy_unit
 	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_hookpolicy_unit
+# The compactor's prompt budgeting (components/compaction/pack.nim): pricing,
+# whole-tool-group boundaries and the per-call chunking that keeps one
+# auxiliary request inside the model window. Pure — no bus, no provider.
+test-compaction-pack: var/bin/test_t_compaction_pack
+	$(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_compaction_pack
 test-uireg:  build var/bin/test_t_uireg  ; $(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_uireg
 test-models:  build var/bin/test_t_models  ; $(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_models
 

@@ -199,6 +199,25 @@ proc countText(messages: JsonNode, needle: string): int =
   for m in messages:
     result += m{"content"}.getStr("").count(needle)
 
+proc flatText(m: JsonNode): string =
+  ## A message's text whether it is a plain string or the multimodal array an
+  ## image-carrying message materializes into. `content.getStr` is "" for the
+  ## array shape, so a marker search that only reads the string form finds
+  ## nothing on exactly the messages the elision markers live in.
+  let content = m{"content"}
+  if content.isStr: return content.getStr("")
+  if content.jkind != JArray: return ""
+  for part in content.elems:
+    if part{"type"}.getStr("") == "text":
+      result.add part{"text"}.getStr("")
+      result.add "\n"
+
+proc countFlatText(messages: JsonNode, needle: string): int =
+  ## `countText` over both content shapes (see `flatText`).
+  if needle.len == 0 or messages == nil or messages.kind != JArray: return 0
+  for m in messages:
+    result += flatText(m).count(needle)
+
 proc pairingProblem(messages: JsonNode): string =
   ## "" when every tool call is answered and every tool message answers a
   ## pending call — the property a strict backend demands of every request.
@@ -251,6 +270,15 @@ proc logRequest(estimate: int, rejected: bool, note: string,
                   "historyMarker": markerStart(messages, mockHistoryMarker) >= 0,
                   "historyMarkerIndex": markerStart(messages, mockHistoryMarker),
                   "elidedResults": countText(messages, "[tool result elided"),
+                  # Compaction-only facts: the summarizer is given an
+                  # image-carrying row as elided TEXT (never pixels), and a
+                  # chunked attempt carries the partial checkpoint it merges
+                  # into. Counted, never dumped, like every other assertion
+                  # this log supports.
+                  "imageElisions": countFlatText(messages,
+                    "[image attached earlier: "),
+                  "partialCheckpoint": countText(messages,
+                    "<partial_checkpoint_data>"),
                   "sessionId": currentSessionId,
                   "cancelId": currentCancelId,
                   "emitTokens": currentEmitTokens,
