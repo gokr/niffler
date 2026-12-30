@@ -1266,7 +1266,9 @@ git worktree 是同一仓库的第二个检出。Niffler 把它当作一等公�
 ### 模型被告知什么
 
 `session_info` 带有 `workspace` 块：`root`、`roots`、`linked`、`branch`、
-`primaryRoot`、`submodule`、`isolation`、`writable`。它来自**存储的 header**，
+`primaryRoot`、`submodule`、`isolation`、`writable`——若存储的目录已消失，
+则为 `root`、`missing: true` 与 `fallback`（下一次会话调用落到的 harness 根）。
+它来自**存储的 header**，
 而不是进程 cwd，因为 runner 可能没有 cwd，且 `session_info` 也会检查其它会话。
 同样的事实通过私有调度上下文（`__workspace`）传给组件；两者都不会进入冻结的系统提示，
 因此会话中途出现的工作树绝不会造成提示缓存重建。
