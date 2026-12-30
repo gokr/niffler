@@ -2102,8 +2102,9 @@ turn, so its idle-slot pump (`pumpCoreWhileBusy`) cannot serve the call
 inline; it forwards the session call — control and turn-starting alike —
 through a private inbox (`routeSessionCall`) to the conversation's runner,
 which serves it now or refuses it `busy` when the conversation is mid-turn.
-Nothing is stashed: the forward either reaches a runner or the caller gets
-an explicit error reply.
+Nothing is stashed: a forward whose runner inbox has no responder is re-routed
+once to a freshly ensured runner (a stale registration is dropped first), and
+otherwise the caller gets an explicit error reply.
 - **`svc.session.<id>.call` (a client addressing the runner directly)** — the
 runner's own idle-slot pump (`pumpBusyCall`, `ct.callSub`) refuses everything
 it sees mid-turn with the same `busy`, since serving any of it would mean
@@ -2873,7 +2874,11 @@ verdict first, then the summary. Every downgrade names the specific missing or
 contradicted receipt.
 
 `agent_status` re-derives the same verdict on demand, so a parent that drained
-the notice — or was idle past the wake budget — still gets the check.
+the notice — or was idle past the wake budget — still gets the check. The
+verdict is written onto the terminal `agentjob` record in the same store write
+as the status — on the completion tap and on stale-job resolution — so a job
+observed as terminal never lacks the check for the claim that settled it; the
+settlement notice carries the same fields.
 
 ### `false_completions`
 

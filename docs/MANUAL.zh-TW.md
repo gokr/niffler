@@ -1448,7 +1448,9 @@ git worktree 是同一儲存庫的第二個檢出。Niffler 將其視為一等�
 ### 模型被告知什麼
 
 `session_info` 帶有 `workspace` 區塊：`root`、`roots`、`linked`、`branch`、
-`primaryRoot`、`submodule`、`isolation`、`writable`。它來自**儲存的 header**，
+`primaryRoot`、`submodule`、`isolation`、`writable`——若儲存的目錄已消失，
+則為 `root`、`missing: true` 與 `fallback`（下一次會話呼叫落到的 harness 根）。
+它來自**儲存的 header**，
 而不是行程 cwd，因為 runner 可能沒有 cwd，且 `session_info` 也會檢視其它對話。
 同樣的事實透過私有調度上下文（`__workspace`）傳給元件；兩者都不會進入凍結的系統提示，
 因此對話中途出現的工作樹絕不會造成提示快取重建。
