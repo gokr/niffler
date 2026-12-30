@@ -20,6 +20,8 @@ import natsnim
 import ../sdk/niffler/procutil
 import helpers
 
+const humanClient = "tui-roots-test"
+
 type
   Probe = object
     sandbox: TestSandbox
@@ -46,6 +48,12 @@ proc boot(tag: string): Probe =
       break
     sleep(200)
   doAssert ready, tag & ": core never answered"
+  # A human client has to be attached: a root grant from a caller that is NOT
+  # a registered interactive client is gated behind an approval prompt (the
+  # model must not widen its own fence silently), and with no client attached
+  # at all the gate fails closed. sessionCall poses as this client.
+  registerFakeClient(result.nc, humanClient)
+  sleep(300)
 
 proc stop(p: var Probe) =
   if p.core.running(): p.core.terminate()
@@ -56,13 +64,15 @@ proc stop(p: var Probe) =
 
 proc sessionCall(p: Probe, sessionId: string, args: JsonNode,
                  timeoutMs = 20000): JsonNode =
-  ## One session control call through the real core subject. Retries while the
-  ## on-demand session runner is being created, so a slow first call is not
-  ## mistaken for a refusal.
+  ## One session control call through the real core subject, posed as the
+  ## HUMAN'S client (the same call the TUI's /roots add makes, which is why
+  ## it needs no approval prompt). Retries while the on-demand session runner
+  ## is being created, so a slow first call is not mistaken for a refusal.
   var full = args.copy()
   full["sessionId"] = %sessionId
   for i in 0 ..< 60:
-    result = call(p.nc, "core", "session", full, timeoutMs)
+    result = callWithCaller(p.nc, "core", "session", full, humanClient,
+                            timeoutMs)
     if not ($result).contains("nats 23"): return
     sleep(500)
 

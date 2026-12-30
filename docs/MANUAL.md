@@ -1640,6 +1640,24 @@ separate replaceable component — [COMPACTION.md](COMPACTION.md)):
   mode, budgets and provider pins are separate controls, and a granted root is
   not an isolation boundary.
 
+  **A grant that does not come from the human's own client must be approved.**
+  The human's TUI (`/roots add`) is a registered interactive client
+  (`client: true`) and calls carry that client as the envelope caller, so its
+  grant applies directly — that is the documented shape. So does `cli run`
+  (which registers as a client for the length of its run). A call from anyone
+  else — the model, through a shell or a tool, including a bare `cli call` —
+  has no interactive caller, and is a **policy change** and goes to the same approval
+  transport a tool gate uses: the request names the tool `roots` and carries
+  the paths under `roots.add` / `roots.remove` (plus the set that would
+  result), and the human answers in the ordinary approval popup. Approved → the
+  grant is applied and persisted; denied, unanswered or unreachable →
+  `{"error": "root change not approved", "code": "approval-denied"}` and the
+  previous set stays. An invalid request (relative, missing, `/`, the primary
+  workspace) is refused by validation **before** any human is asked. A human
+  who marks the prompt "always" records it for that conversation like any other
+  approval, which a later root change honors; the conversation's blanket
+  `/approvals auto` does **not** widen the fence.
+
 - `session {sessionId, content?, provider?, model?, thinking?, title?, cwd?, profile?, discovery?, tools?, maxRounds?, maxCalls?, maxTokens?, roots?, stop?, invoke?}` accepts a
   conversation-scoped provider and model override. `provider` names a stored
   provider nickname (empty clears it back to the harness-global default); a

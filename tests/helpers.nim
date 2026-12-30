@@ -198,6 +198,37 @@ proc callAsSession*(nc: NatsConnection, comp, tool: string, args: JsonNode,
     return %*{"error": r.error{"message"}.getStr("component error")}
   r.args
 
+proc callWithCaller*(nc: NatsConnection, comp, tool: string, args: JsonNode,
+                     caller: string, timeoutMs = 10_000): JsonNode =
+  ## `call` with an explicit envelope `caller` — the component name a client
+  ## puts on its calls. Needed by anything whose behaviour depends on WHO is
+  ## calling (a policy control that trusts a registered interactive client and
+  ## asks a human for everyone else).
+  let data = callEnvelope(tool, args, caller).encode()
+  var msg: ptr natsMsg
+  let st = natsConnection_Request(addr msg, nc.conn,
+                                  ("svc." & comp & ".call").cstring,
+                                  data.cstring, data.len.cint,
+                                  timeoutMs.int64)
+  if st == NATS_TIMEOUT:
+    return %*{"error": "timeout"}
+  if not checkStatus(st):
+    return %*{"error": "nats " & $st}
+  let r = decode($natsMsg_GetData(msg))
+  natsMsg_Destroy(msg)
+  if r.kind == ekError:
+    return %*{"error": r.error{"message"}.getStr("component error")}
+  r.args
+
+proc registerFakeClient*(nc: NatsConnection, name: string) =
+  ## Register as an INTERACTIVE FRONTEND (reg.publish "client": true), the way
+  ## the TUI and the cli driver do. Core treats a call whose `caller` is a live
+  ## client as a human at a terminal — that is what lets a policy control
+  ## (a root grant) apply directly instead of asking for approval.
+  nc.publish("reg.publish", $(%*{"name": name, "version": "0.0.0-test",
+                                 "pid": getCurrentProcessId(),
+                                 "tools": newJArray(), "client": true}))
+
 proc call*(nc: NatsConnection, comp, tool: string, args: JsonNode,
            timeoutMs = 10_000): JsonNode =
   ## Request/reply envelope call; returns the result args, or an

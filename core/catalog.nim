@@ -1196,6 +1196,21 @@ proc clientCount*(cat: Catalog): int =
   for comp in cat.components.values:
     if comp.client: inc result
 
+proc isInteractiveClient*(cat: Catalog, name: string): bool =
+  ## Whether a component name is a REGISTERED interactive frontend — a human at
+  ## a terminal (the TUI, the cli driver, a web UI).
+  ##
+  ## This is the only signal core has for "a human is speaking" on a bus call:
+  ## the envelope's `caller` is self-declared and not authentication
+  ## (docs/WIRE.md), but a name that is a live `client: true` registration is
+  ## at least a claim the catalog can check, and it is what routes approvals.
+  ## It is used ONLY to decide whether a POLICY change needs a prompt: a caller
+  ## that is not one (empty, a component, a session runner) must ask the human
+  ## instead of widening its own fence (see applyLiveControls `roots`).
+  if name.len == 0: return false
+  let reg = cat.components.getOrDefault(name)
+  reg.client and (reg.pid > 0 or reg.pids.len > 0)
+
 proc announceDeparture*(cat: Catalog, name: string, pid: int) =
   ## Tell the bus that one registered pid is gone. A component normally
   ## publishes its own reg.depart; when the SUPERVISOR observes the death
