@@ -302,6 +302,28 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   scan so re-entrant routing cannot mutate the list mid-iteration.
   `tests/t_core_requests` pins the re-route, the stale-registration drop, and
   the absence of a dead-runner error for the caller.
+- **A root grant the model asks for now needs a human's yes.** `session
+  {roots: {add, remove}}` widens the conversation's write fence, so a call
+  from anyone other than a registered interactive client (`client: true`, as
+  made by the TUI's `/roots add` and `cli run`) is routed to the approval
+  transport with `tool: "roots"`; denied, unanswered or unreachable answers
+  `{"error": "root change not approved", "code": "approval-denied"}` and the
+  previous set stays. Validation runs before anyone is asked, a human's
+  explicit "always" for `roots` is honored, and blanket `approvals: auto` does
+  not open the gate. `core/catalog.nim`'s `isInteractiveClient` is the one
+  definition; covered by `tests/t_roots_gate.nim`.
+- **Compaction now handles image-carrying spans and spans larger than the model
+  window.** The shipped component deletes storage-only snapshot fields
+  conditionally instead of raising `key not in object`, and the runner passes
+  the model window as `budget.maxInputTokensPerCall` so the compactor
+  consolidates an oversized span in sequential chunks at whole-message /
+  tool-group boundaries (with an explicit omission marker for a group too
+  large to send), merging each into the previous partial checkpoint.
+  Overflow recovery also calibrates from a count-less refusal: the offset is
+  raised before the ladder re-measures by `ceiling - requestedReply` when the
+  refusal names a ceiling, and a clamp that does not lower the reply budget no
+  longer counts as progress. Covered by `tests/t_compaction_pack.nim` and
+  `tests/t_compaction_heavy.nim`.
 
 ## [0.7.0] — 2026-12-11
 

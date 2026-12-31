@@ -184,7 +184,10 @@ harnesses — plus [MANUAL.md](MANUAL.md) "Context window" and the design record
 - Deterministic, model-free prune with recall markers and byte-exact bounds.
 - Replaceable compaction seam (`NIF_COMPACTION_TOOL`): versioned contract,
   paged snapshots, candidate validation, strict-reduction check, atomic
-  `expectRev` commit, runner-owned `checkpoint-v1` rendering.
+  `expectRev` commit, runner-owned `checkpoint-v1` rendering; spans larger
+  than the model window are consolidated in bounded chunks that each fit
+  `budget.maxInputTokensPerCall`, with omission markers for oversized groups
+  and image-carrying spans included.
 - Durable objective record (`goal` component): the objective, constraints and
   acceptance criteria kept outside the summarized span, appended as history
   (never a frozen-prefix rebuild), restated verbatim after compaction or trim,
@@ -482,9 +485,9 @@ See [WIRE.md](WIRE.md) "x-harness schema extensions".
   conversation's `primaryRoot`. The claim does not change root grants or
   isolation, so `bash`/`edit` against the primary stay fenced.
 - `isolation: "worktree"` narrows the write fence to the conversation's own tree
-  plus the human's explicit `/roots` grants (human-only control; refuses outside
-  a linked worktree; reads unnarrowed; not a mutex — path striping is
-  unchanged).
+  plus the conversation's explicit `/roots` grants (the human's client applies
+  them directly; any other caller needs human approval; refuses outside a
+  linked worktree; reads unnarrowed; not a mutex — path striping is unchanged).
 - `session_info.workspace` reports root/roots/linked/branch/primaryRoot/
   submodule/isolation/writable from the stored header, or `{root, missing:
   true, fallback}` when that directory is gone; the same facts ride private

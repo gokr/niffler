@@ -94,9 +94,13 @@ than handing the human a manual step:
    (`runOverflowFallback`: derivable stub → compaction → trim), re-measuring
    against the ceiling the refusal named and retrying the same logical request
    — up to two attempts. A repeat refusal that carries no provider count
-   proves the local estimate under-counts: the second attempt raises the
-   calibration offset by that under-count (`calib:refusal`) before re-measuring
-   every rung.
+   proves the local estimate under-counts: the offset is raised before the
+   ladder re-measures, by `max(localCount div 7, 1)` when the refusal names no
+   ceiling either, and by the hard remainder `ceiling - requestedReply` when it
+   does — the provider refused prompt + that reply against its ceiling, so the
+   prompt alone is at least the remainder (`calib:refusal`). A reply-budget
+   clamp that does not actually lower the budget is not a reduction; the prompt
+   has to come down instead.
 
 The terminal error therefore means what it says: the prompt itself is over what
 the provider accepts even after prune, compaction and trim. A refusal is never
@@ -117,6 +121,17 @@ name can take its place (`make test-conformance` accepts third-party
 implementations; the interchangeability and crash matrices are part of
 `make test-server`). So "Niffler does not summarize" is right only as a
 *configuration*, never as an architectural fact.
+
+A covered span larger than the model window is never sent as one auxiliary
+request: the shipped component packs it into sequential chunks at
+whole-message/tool-group boundaries, each fitting `budget.maxInputTokensPerCall`
+(the model window, less what the component itself adds), merging each chunk
+into the partial checkpoint the previous call produced. A group too large for
+one call on its own is replaced by an explicit omission marker — never silently
+dropped and never sent oversized. `maxLlmCalls`, `maxTotalInputTokens`,
+`maxTotalOutputTokens` and the timeout still bound the whole attempt, and
+exhaustion is a decline, never recursion. Spans that carry images are
+summarized too: the storage-only snapshot fields no longer abort the handler.
 
 Overflow recovery is separate: a provider-reported `context-overflow` gets up
 to **two** receipt-backed attempts (`contextreceipt`, written before each is
