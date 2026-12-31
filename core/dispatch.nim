@@ -5,6 +5,7 @@
 ## The approval interceptor (x-harness.approval, see approval.nim) gates
 ## both paths: core tools here, component tools below.
 
+import ../sdk/niffler/checkpointhistory
 import std/[algorithm, json, monotimes, os, osproc, sets, strutils, times,
             tables]
 import yaml/tojson
@@ -845,6 +846,7 @@ proc contextStatus*(ct: CoreTools, sessionId: string): JsonNode =
                      else: "ok")
   # Loss accounting: what a trim dropped, and why compaction did not prevent it.
   let trimThrough = h{"trimThrough"}.getInt(0)
+  if h{"reclaimable"} != nil: doc["reclaimable"] = h{"reclaimable"}
   doc["trimThrough"] = %trimThrough
   if trimThrough > 0:
     doc["lostRecallRef"] = %*{"source": "canonical",
@@ -1494,7 +1496,11 @@ proc handleCoreTool*(ct: CoreTools, tool: string, args: JsonNode): JsonNode =
           echo "core: warning — conversation " & kind & " docs not deleted: " & e.msg
     except CatchableError as e:
       echo "core: warning — conversation attachments not deleted: " & e.msg
-    for rec in [("session", sessionId & ":tools"),
+    for slot in 0 .. checkpointDepth:
+      try: ct.storeDel(checkpointKind, checkpointSlot(sessionId, slot))
+      except CatchableError as e: echo "core: checkpoint cleanup: " & e.msg
+    for rec in [("context_projection", sessionId),
+                ("session", sessionId & ":tools"),
                 ("activity", sessionId),
                 ("sessionmeta", sessionId)]:
       try:

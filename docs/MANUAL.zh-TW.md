@@ -856,15 +856,17 @@ Core 會監看一段會話使用了模型 context window 的多少，並以*極�
   攜帶 `generation`、`covered`、`beforeTokens` 與 `afterTokens`。閾值警告（`warn:threshold`）攜帶 `trimAt`——以 token 計的有效門檻線——因此 UI 可以顯示與 core 列印的相同百分比，而不是自行編造。
 - 只有當邊界能解析到標準歷史時，它才會被提供給 compactor。起始於省略通知的涵蓋跨度（有損裁剪留下的 projection）會將其 `covered.from` 解析為該 checkpoint 實際吸收的第一個標準項目；完全沒有標準涵蓋的跨度絕不會被提供。因此，在 compaction 之前就裁剪過的對話仍然可以提交 checkpoint——以前不能，而且拒絕是靜默的，所以階梯一代又一代地裁剪。
 - 標準的 `message` 文件不可變且僅可附加。剪除與 compaction 只改變 provider projection；重啟的 runner 會驗證並重新載入持久 checkpoint 加上保留的標準尾端，而
-  `context_recall` 會解析 canonical/spill/current-checkpoint refs；一個
+  `context_recall` 會解析 canonical/spill/checkpoint refs；一個
   `checkpoint` ref 會回傳該 projection 的結構化 checkpoint 加上其
-  `generation`（而非分頁文字），忽略 `mode`/`offset`/`limit`，且當它指名一個已被取代的 generation 時會被拒絕——該狀態已被吸收進當前 checkpoint，那才是該讀取的——而其
-  `mode: search` 會 grep 該會話的整份標準 `message` 歷史——
+  `generation`（而非分頁文字），忽略 `mode`/`offset`/`limit`，缺失時明確報錯。`mode: search` 會 grep 該會話的整份標準 `message` 歷史——
   每一則訊息，包括被修剪或 compaction 丟棄的跨度，其中沒有通知會指名個別 refs（search 只讀取 `message` 文件；spill 主體與
   checkpoints 永不搜尋，其 refs 會解析它們）。遺失或
   損毀的 projection refs 會明確失敗，而非無聲重播一個
   過大的跨度。
-- `context_recall {ref?, mode?, query?, session?, role?, offset?, limit?}` 是那些通知背後的解析器：`ref` 是一個 `{source, id}` 物件或其陣列（`source` 為 `canonical`、`spill` 或 `checkpoint`），`mode: full`
+- `context_recall {mode: "exchange", ref: …}` 按呼叫 ID 配對本會話的工具呼叫和結果，最多查找相鄰的 12 則訊息。平行呼叫可用 `callId` 選擇。摘要有長度限制，可用傳回的參照讀取完整結果。
+- `context_recall {mode: "history"}` 由新到舊列出當前及此前最多八代檢查點，支援 `offset`（從 1 開始）和 `limit`。用 `full` 開啟參照。快照可能重疊，缺失時顯示 `available: false`。
+- `context_status.reclaimable` 是上次警告時將過時和可重新取得的結果替換為簡短參照可節省的估算權杖數，並非即時值。請檢查 `sampledAt` 和 `generation`，缺失表示未知。
+- `context_recall {ref?, mode?, callId?, query?, session?, role?, offset?, limit?}` 是那些通知背後的解析器：`ref` 是一個 `{source, id}` 物件或其陣列（`source` 為 `canonical`、`spill` 或 `checkpoint`），`mode: full`
   （預設）以 `offset`/`limit` 分頁一份文件，受每份文件 256 KB 上限限制，`mode: match` 會 grep 一份文件的行——僅受 `limit` 行數限制，無位元組上限，因此一個符合某個巨大單行結果的查詢會完整回傳該行——而
   `mode: search` 會 grep 該會話中提及 `query` 的訊息
   （`role` 會篩選它們；`session` 挑選要搜尋的會話——一個以會話租用的呼叫只能指名它自己的會話，因此 runner 呼叫無法讀取另一個會話的歷史，而直接匯流排呼叫者

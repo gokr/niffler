@@ -464,7 +464,15 @@ proc main() =
     # Tier 2: the declared ones go; the undeclared read-effect one does not.
     var t2 = fixture()
     var p2 = persist()
+    let original = $t2
+    let beforeCost = estimateTokens(t2)
+    let estimate = reclaimable(p2, t2, smDerivable)
+    check("estimate respects disabled tier and preserves history",
+      reclaimable(p2, t2, smStale){"tokens"}.getInt == 0 and $t2 == original)
     let saved2 = p2.stubResults(t2, smDerivable)
+    check("repeatable estimate equals actual net savings",
+      estimate{"repeatableTokens"}.getInt == beforeCost - estimateTokens(t2) and
+      estimate{"results"}.getInt == 2 and reclaimable(p2,t2,smDerivable){"tokens"}.getInt == 0)
     check("tier 2 elides a declared-derivable result",
           t2[3]{"content"}.getStr("").startsWith(stubTag) and
           saved2 > 0, "content=" & t2[3]{"content"}.getStr("")[0 .. 40])

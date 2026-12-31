@@ -12,6 +12,7 @@
 ## Conversations and messages persist via the store component (document
 ## store over the bus); canonical append failures stop the turn.
 
+import ../sdk/niffler/checkpointhistory
 import std/[algorithm, json, math, monotimes, os, sequtils, sets, strutils,
     tables, times, unicode]
 import checksums/sha2
@@ -1489,7 +1490,7 @@ proc derivableOf*(schema: JsonNode): bool =
   ## tool by removing one line from that component.
   schema != nil and schema{"x-harness"}{"derivable"}.getBool(false)
 
-proc stubBody(id, toolName: string): string =
+proc stubBody*(id, toolName: string): string =
   ## The whole body a stubbed result leaves behind. Deterministic from the node
   ## id and tool name alone, so a restart reproduces it byte-identically.
   result = stubTag & ": " & toolName &
@@ -1549,12 +1550,12 @@ const stubProtectRecent* = 4
   ## requests). Four messages still covers read → edit → re-read in flight.
 
 type StubMode* = enum
-  smNone      ## rung off (a caller that wants only the ordinary prune)
+  smNone      ## ordinary prune only: no tier beyond the stale repair
   smStale     ## tier 1: only results a LATER write superseded
   smDerivable ## tier 2: also results whose producer declares them derivable
 
-proc stubResults*(p: var Persister, messages: var seq[JsonNode],
-                  mode = smStale, live = true): int =
+iterator stubCandidates(p: Persister, messages: seq[JsonNode],
+                        mode: StubMode): tuple[index: int, stale: bool] =
   ## §6.3 the stub rung, in two tiers, idempotent.
   ##
   ## Tier 1 (`smStale`): elide a result whose declared path a LATER
@@ -1580,10 +1581,6 @@ proc stubResults*(p: var Persister, messages: var seq[JsonNode],
   ## `workspace.{pathFields,pathArrayFields}`, `writes.paths`, and for tier 2
   ## `derivable: true`. Core names no tool and no field.
   ##
-  ## `live = false` re-applies recorded stubs on projection reload without
-  ## re-classifying (the classification depends on the projection's contents).
-  ## Returns measured bytes saved; idempotent.
-  result = 0
   # The turn being worked is protected: read → edit → re-read is the active
   # working set, and stubbing inside it would force an immediate re-read.
   let protectFrom = messages.len - stubProtectRecent
@@ -1640,14 +1637,38 @@ proc stubResults*(p: var Persister, messages: var seq[JsonNode],
       for path in declaredPathValues(schema, args):
         if lastWrite.getOrDefault(path, -1) > i: stale = true; break
       if not (stale or (mode == smDerivable and declared)): continue
-      let before = body.bytes
-      let freed = applyStub(p, messages, i)
-      if freed > 0:
-        if live:
-          p.prunes.add(PruneRec(id: p.nodes[i].id, bytesBefore: before,
-                                bytesAfter: before - freed, full: true))
-        result += freed
+      yield (i, stale)
       break
+
+proc stubResults*(p: var Persister, messages: var seq[JsonNode],
+                  mode = smStale, live = true): int =
+  ## Return measured bytes freed; reload need not record the same edits twice.
+  for (i, _) in stubCandidates(p, messages, mode):
+    let before = toolBody(messages[i]).bytes
+    let freed = applyStub(p, messages, i)
+    if freed > 0 and live:
+      p.prunes.add(PruneRec(id: p.nodes[i].id, bytesBefore: before,
+                            bytesAfter: before - freed, full: true))
+    result += freed
+
+proc reclaimable*(p: Persister, messages: seq[JsonNode],
+                  mode: StubMode): JsonNode =
+  ## Net stub savings only. Price each result once, including image parts,
+  ## against the exact replacement; never mutate nodes or read the store.
+  var staleTokens, repeatableTokens, count: int
+  for (i, stale) in stubCandidates(p, messages, mode):
+    let msg = messages[i]
+    let stub = stubBody(p.nodes[i].id, msg{"name"}.getStr)
+    if stub.len >= toolBody(msg).bytes: continue
+    let saved = max(0, contentTokens(msg) - contentTokens(%*{"content": stub}))
+    if saved <= 0: continue
+    inc count
+    if stale: staleTokens += saved
+    else: repeatableTokens += saved
+  %*{"staleTokens": staleTokens, "repeatableTokens": repeatableTokens,
+     "tokens": staleTokens + repeatableTokens, "results": count,
+     "estimated": true, "generation": p.generation, "canonicalHigh": p.canonicalHigh,
+     "sampledAt": epochTime()}
 
 proc tombstoneReasoning(p: var Persister, messages: var seq[JsonNode]): int =
   ## §5.2 reasoning tombstone: past assistant turns' thinking leaves the
@@ -1914,6 +1935,10 @@ proc checkContext*(p: var Persister, messages: var seq[JsonNode],
   let warnAt = int(trimAt.float * ctxWarnRatio)
   if used0 >= warnAt and not p.ctxWarned:
     p.ctxWarned = true
+    let sample = reclaimable(p, messages,
+      if derivableStubEnabled(): smDerivable else: smStale)
+    if p.convId.len > 0 and p.ct.nc.conn != nil:
+      p.ct.updateConversationHeader(p.convId, %*{"reclaimable": sample})
     echo "core: WARNING context at " & $pct & "% — will compact/trim at " &
          $(int(trimAt.float * 100.0 / p.ctxSize.float)) & "%"
     if onEvent != nil:
@@ -1923,7 +1948,7 @@ proc checkContext*(p: var Persister, messages: var seq[JsonNode],
                             "promptTokens": p.promptTokens,
                             "usedTokens": used0, "context": p.ctxSize,
                             "trimAt": trimAt,
-                            "warning": true,
+                            "warning": true, "reclaimable": sample,
                             "reason": "warn:threshold"})
   var used = measured(toolTokens)
   if used >= trimAt:
@@ -3947,6 +3972,18 @@ proc attemptCompaction*(ct: CoreTools, p: var Persister,
       result.reason = "projection disappeared before commit"
       compactionEvent("compact:stale", result.reason)
       return
+    # Save only a committed predecessor. Bounded slots avoid listing large
+    # documents; the active generation gates visibility even on a failed CAS.
+    if old.value != nil and p.generation > 0:
+      try:
+        let slot = checkpointSlot(p.convId, p.generation)
+        let prior = ct.storeGetItem(checkpointKind, slot, 1000)
+        if prior.value == nil or prior.value{"generation"}.getInt < p.generation:
+          discard ct.storePutRev(checkpointKind, slot, %*{
+            "generation": p.generation, "checkpoint": old.value{"checkpoint"},
+            "covered": old.value{"covered"}}, prior.rev, 1000)
+      except CatchableError as e:
+        echo "core: warning — checkpoint archive unavailable: " & e.msg
     discard ct.storePutRev("context_projection", p.convId, record,
                            expectRev = old.rev)
   except CatchableError as e:

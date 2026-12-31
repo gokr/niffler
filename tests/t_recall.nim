@@ -96,7 +96,6 @@ proc main() =
         "the notices tell the model to call it; hidden makes that impossible — " & hsText)
   check("context_recall declares sessionId (the runner injects the conversation)",
         hs != nil and hs{"sessionId"}.getBool(false), hsText)
-
   # --- seed a conversation whose middle stands in for dropped messages -------
   const conv = "conv-recalltest"
   let seeded = [
@@ -264,6 +263,37 @@ proc main() =
   check("an unresolvable ref fails loudly, not silently empty",
         not badRef{"ok"}.getBool(true) and "not found" in badRef{"error"}.getStr(""),
         $badRef)
+
+  block exchangeTests:
+    let rows = [
+      %*{"role":"assistant", "reasoning":"PRIVATE", "tool_calls":[
+        {"id":"a","function":{"name":"one","arguments":"hello"}},
+        {"id":"b","function":{"name":"two","arguments":repeat("x",5000)}}]},
+      %*{"role":"tool","tool_call_id":"b","content":"second [full output: missing]"},
+      %*{"role":"tool","tool_call_id":"a","content":"first"},
+      %*{"role":"assistant","tool_calls":[{"id":"a","function":{"name":"three"}}]}]
+    for i, row in rows:
+      discard call(nc, "store", "put", %*{"kind":"message",
+        "id":conv & ":00000" & $(5+i), "value":row}, 5000)
+    template openPair(num, cid: string): JsonNode =
+      call(nc, "recall", "context_recall", %*{"mode":"exchange", "session":conv,
+        "callId":cid, "ref":{"source":"canonical","id":conv & ":00000" & num}}, 5000)
+    let choices = openPair("5", "")
+    check("parallel calls offer selection", choices{"choices"}.len == 2, $choices)
+    let first = openPair("7", "")
+    check("pair by id from result", "hello" in first{"text"}.getStr and
+      "first" in first{"text"}.getStr and "PRIVATE" notin $first and
+      "second" notin $first, $first)
+    let second = openPair("5", "b")
+    check("bounded pair from call", "second" in second{"text"}.getStr and
+      second{"text"}.getStr.len < 4096 and second{"spillRef"} == nil, $second)
+    let missing = openPair("8", "")
+    check("unanswered group stays partial", missing{"partial"}.getBool, $missing)
+    let foreign = call(nc,"recall","context_recall", %*{"mode":"exchange",
+      "__session":{"session":"other"}, "ref":{"source":"canonical","id":conv & ":000007"}},5000)
+    check("exchange respects session", not foreign{"ok"}.getBool, $foreign)
+    let empty = call(nc,"recall","context_recall", %*{"mode":"history","session":conv},5000)
+    check("history before compaction", empty{"ok"}.getBool and empty{"items"}.len == 0, $empty)
 
   report("RECALL TEST")
 

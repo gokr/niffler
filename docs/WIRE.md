@@ -816,6 +816,10 @@ ev.session.<id>.context     # {sessionId, turnId?, reason, detail?, promptTokens
                        #   usedTokens, context, trimAt?, warning?, trimmed?,
                        #   bytesSaved?, pruned?, generation?, covered?,
                        #   beforeTokens?, afterTokens?} — one row per admission
+                       #   Optional warn:threshold.reclaimable (also the last sample
+                       #   on context_status): {tokens, staleTokens, repeatableTokens,
+                       #   results, estimated:true, sampledAt (Unix seconds), generation,
+                       #   canonicalHigh}. Net stub savings before reduction, not live.
                        #   decision: `warn:threshold` (75% of the effective
                        #   line; `trimAt` is that line in tokens), `reset:prune`,
                        #   `reset:trim`, `reset:compact`, and EVERY compaction

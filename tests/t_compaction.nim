@@ -474,9 +474,15 @@ proc main() =
           projection2{"checkpoint"}{"objective"}.getStr(""), $currentRecall)
   let oldRecall = call(nc, "recall", "context_recall",
     %*{"ref": {"source": "checkpoint", "id": convId & "#ck1"}}, 15_000)
-  check("superseded checkpoint refs fail clearly after absorption",
-        not oldRecall{"ok"}.getBool(true) and
-        oldRecall{"error"}.getStr("").contains("superseded"), $oldRecall)
+  check("prior checkpoint remains readable after absorption",
+        oldRecall{"archived"}.getBool and oldRecall{"checkpoint"} == projection1{"checkpoint"}, $oldRecall)
+  let page = call(nc, "recall", "context_recall",
+    %*{"mode":"history", "session":convId, "limit":1}, 15000)
+  check("history starts with current checkpoint", page{"items"}{0}{"generation"}.getInt == 2 and
+        page{"nextOffset"}.getInt == 2, $page)
+  let older = call(nc, "recall", "context_recall",
+    %*{"mode":"history", "session":convId, "offset":2}, 15000)
+  check("history resolves previous generation", older{"items"}{0}{"ref"}{"id"}.getStr == convId & "#ck1", $older)
   let logAfter = requestLog(logPath)
   var reloadedCheckpoint = false
   var resurrectedCovered = false

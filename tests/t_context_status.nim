@@ -51,6 +51,7 @@ proc main() =
     call(nc, "store", "get", %*{"kind": "conversation", "id": sid}) == before)
 
   header["contextUsed"] = %700000
+  header["reclaimable"] = %*{"tokens": 42, "generation": 2, "sampledAt": 100}
   header["trimThrough"] = %42
   header["compactFailures"] = %2
   header["compactReason"] = %"compact:declined: input-budget-exceeded"
@@ -66,6 +67,7 @@ proc main() =
   put("compaction_input", metaId & ":p000000", %*{"content": "PRIVATE PAGE"})
   put("compaction_input", "foreign:attempt-1", meta)
   let lost = status()
+  check("last reclaim sample carries its original generation", lost{"reclaimable"} == header{"reclaimable"})
   check("trim-needed is pressure, not a claim that a trim is running",
     lost{"state"}.getStr() == "trim-needed" and lost{"headroomTokens"}.getInt(-1) == 0)
   check("loss watermark and recall survive without scanning canonical messages",
