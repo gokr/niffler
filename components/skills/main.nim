@@ -42,7 +42,7 @@ import niffler/readscope
 import niffler/skillcheck
 import yaml
 
-let comp = newComponent("skills", "0.1.0")
+let comp = newComponent("skills", "0.1.0", "Agent Skills (SKILL.md): list, load, resource access and git-based install/remove.")
 
 const MaxContentBytes = 200_000
 

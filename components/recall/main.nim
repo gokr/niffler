@@ -406,7 +406,7 @@ proc resolveRef(c: Component, refNode: JsonNode, mode, query: string,
       "unknown ref source \"" & source & "\" — expected canonical, spill or checkpoint")
 
 proc main() =
-  let comp = newComponent("recall", "0.1.0")
+  let comp = newComponent("recall", "0.1.0", "Retrieve content that left the context: canonical messages, spills, checkpoints, history search and release hints.")
 
   let schema = toolSchema(%*{
     "ref": {"description": "One reference ({source, id}) or an array of them — every notice in the conversation names its ref verbatim; mode:search instead returns ids you can pass here as {source: \"canonical\", id: <hit id>}",

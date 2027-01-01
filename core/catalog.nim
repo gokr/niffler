@@ -41,6 +41,9 @@ type
   ComponentReg* = object
     name*: string
     version*: string
+    description*: string  ## the component's own one-sentence statement of
+                          ## what it is for (reg.publish "description").
+                          ## Optional: an older peer announces none.
     pid*: int            ## primary/compatibility PID (first live replica)
     pids*: seq[int]      ## all live replicas of this logical component
     client*: bool       ## interactive frontend (UI) — keeps an autostarted core alive
@@ -79,6 +82,10 @@ proc newCatalog*(nc: NatsConnection): Catalog =
   # lifecycle controls remain in the full catalog as on-demand capabilities.
   let corePid = getCurrentProcessId()
   var coreReg = ComponentReg(name: "core", version: "0.1.0",
+                             description: "The harness control plane: discovery " &
+                             "(catalog, discover, invoke), toolset profiles, " &
+                             "session control and inspection, context_status, " &
+                             "and spawning/killing/removing components.",
                              pid: corePid, pids: @[corePid],
                              registeredAt: epochTime())
   coreReg.tools.add(ToolReg(name: "spawn", component: "core",
@@ -583,7 +590,7 @@ proc keywordsOf(schema: JsonNode): seq[string] =
       if item.kind == JString and item.getStr("").len > 0:
         result.add item.getStr("").toLowerAscii()
 
-proc searchText(tool: ToolReg, component: string): string =
+proc searchText(tool: ToolReg, component, componentDescription = ""): string =
   ## The one haystack `discover` matches against: tool name, description, the
   ## declared `x-harness.hint` (the routing sentence — searchable, not only
   ## displayed), declared keywords, and the owning component's name (so a
@@ -592,6 +599,8 @@ proc searchText(tool: ToolReg, component: string): string =
   result = tool.name.toLowerAscii() & " " &
     tool.schema{"description"}.getStr("").toLowerAscii() & " " &
     component.toLowerAscii()
+  if componentDescription.len > 0:
+    result &= " " & componentDescription.toLowerAscii()
   let hint = declaredHint(tool.schema)
   if hint.len > 0: result &= " " & hint.toLowerAscii()
   for kw in keywordsOf(tool.schema): result &= " " & kw
@@ -635,6 +644,7 @@ proc componentLine(reg: ComponentReg, hintCount = registryHintCount,
   result = %*{"name": reg.name, "version": reg.version,
               "tools": tools.len, "onDemand": onDemandCount,
               "direct": tools.len - onDemandCount}
+  if reg.description.len > 0: result["description"] = %reg.description
   if hintCount == 0:
     return
   var declared: seq[ToolReg] = @[]
@@ -675,7 +685,7 @@ proc componentSummary(reg: ComponentReg, words: seq[string],
   for tool in tools:
     if tool.schema.isHidden():
       continue
-    let haystack = searchText(tool, reg.name)
+    let haystack = searchText(tool, reg.name, reg.description)
     let toolMatches =
       if approximate: anyWordIn(words, haystack)
       else: allWordsIn(words, haystack)
@@ -697,7 +707,7 @@ proc componentSummary(reg: ComponentReg, words: seq[string],
         for t in reg.tools:
           if t.name == name: found = t; break
         found
-      max(wordHits(words, searchText(tool, reg.name)),
+      max(wordHits(words, searchText(tool, reg.name, reg.description)),
           (if componentMatches: 1 else: 0))
     proc byScore(a, b: tuple[name: string, node: JsonNode]): int =
       result = cmp(hitScore(b.name), hitScore(a.name))
@@ -715,8 +725,9 @@ proc componentSummary(reg: ComponentReg, words: seq[string],
   for entry in direct: d.add entry.node
   var od = newJArray()
   for entry in onDemand: od.add entry.node
-  return %*{"name": reg.name, "version": reg.version,
-            "direct": d, "onDemand": od}
+  result = %*{"name": reg.name, "version": reg.version,
+              "direct": d, "onDemand": od}
+  if reg.description.len > 0: result["description"] = %reg.description
 
 proc registryAnswer(cat: Catalog, after: string): JsonNode =
   ## Sorted capability pages only (the administrative catalog is unchanged).
@@ -1037,6 +1048,7 @@ proc handle(cat: Catalog, subject, data: string, reply = "") =
     if subject == "reg.admit" and cat.ownsRoot == nil: return
     var reg = ComponentReg(name: name,
                            version: node{"version"}.getStr(""),
+                           description: node{"description"}.getStr(""),
                            pid: node{"pid"}.getInt(0),
                            client: node{"client"}.getBool(false),
                            registeredAt: epochTime())
@@ -1157,6 +1169,7 @@ proc handle(cat: Catalog, subject, data: string, reply = "") =
       if current.pid <= 0 and current.pids.len > 0:
         current.pid = current.pids[0]
       current.version = reg.version
+      if reg.description.len > 0: current.description = reg.description
       cat.components[name] = current
       cat.clearRejection(name)
       echo "catalog: " & name & " replica registered (" &

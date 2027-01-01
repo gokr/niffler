@@ -1334,7 +1334,7 @@ proc hLspRegistry(c: Component, args: JsonNode): JsonNode =
 # ---------------------------------------------------------------------------
 # component
 
-comp = newComponent("lsp", "0.1.0")
+comp = newComponent("lsp", "0.1.0", "Language-server seam: semantic diagnostics, document symbols and workspace symbol search.")
 
 discard comp.on("ev.workspace.opened") do (c: Component, subject: string,
                                           payload: JsonNode):

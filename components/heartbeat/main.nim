@@ -36,7 +36,7 @@ import niffler/sdk
 import niffler/configowner
 import subjects   # sanitizeSessionId: the steer/turn lanes are per conversation
 
-let comp = newComponent("heartbeat", "0.1.0")
+let comp = newComponent("heartbeat", "0.1.0", "Scheduled turns: a conversation wakes itself on a schedule with a daily budget.")
 
 const
   defaultTickMs = 30_000       ## how often the idle seam looks for due records

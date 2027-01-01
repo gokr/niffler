@@ -2123,7 +2123,7 @@ func chatTimeoutMs() int {
 }
 
 func main() {
-	comp := sdk.New("llm", "0.4.0")
+	comp := sdk.New("llm", "0.4.0").WithDescription("The LLM adapter: chat, streaming tokens, model resolution and usage costing.")
 	// Both handlers are request-local: provider/model lookup uses thread-safe
 	// NATS requests, each chat owns its HTTP client, cancellation subscription,
 	// stream accumulators, and result. The only package maps are read-only.

@@ -70,6 +70,8 @@ interface TapBinding {
 export class Component {
   name: string;
   version: string;
+  /** One sentence: what this component is for (travels in reg.publish). */
+  description: string;
 
   nc: NatsConnection | null = null;
   private tools: Tool[] = [];
@@ -93,9 +95,10 @@ export class Component {
   private unhealthySince = 0;
   private reattaching = false;
 
-  constructor(name: string, version: string) {
+  constructor(name: string, version: string, description = "") {
     this.name = name;
     this.version = version;
+    this.description = description;
   }
 
   /** Register a tool. Chainable: newComponent().tool(...).tool(...).run() */
@@ -587,6 +590,7 @@ export class Component {
     const payload = {
       name: this.name,
       version: this.version,
+      ...(this.description ? { description: this.description } : {}),
       pid: process.pid,
       tools: this.tools.map((t) => ({ name: t.name, schema: t.schema })),
       // The root this component serves: core refuses a registration from

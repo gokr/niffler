@@ -179,9 +179,43 @@ proc discoverySearchChecks() =
         approx["count"].getInt() == 1 and
         approx["approximate"].getBool(false), $approx)
 
+proc descriptionChecks() =
+  ## A component's own one-line description (reg.publish "description") rides
+  ## every discover reply and is searchable: it is what tells the model and
+  ## the expert peer what a component is FOR, not just which tools it has.
+  let cat = Catalog(components: initTable[string, ComponentReg](),
+                    toolIndex: initTable[string, string]())
+  cat.components["orx"] = ComponentReg(name: "orx", version: "0.6.0",
+    description: "ORX and Norx game development: engine lookup and scenario tests",
+    tools: @[ToolReg(name: "orx_docs", component: "orx", schema: %*{
+      "type": "object", "description": "Look up engine docs",
+      "x-harness": {"onDemand": true}})])
+  cat.toolIndex["orx_docs"] = "orx"
+  let reg = cat.discover(%*{})
+  check("the registry carries the component description",
+        reg["components"][0]{"description"}.getStr("").contains("game development"),
+        $reg)
+  let view = cat.discover(%*{"component": "orx"})
+  check("the component view carries it too",
+        view["component"]{"description"}.getStr("").contains("Norx"), $view)
+  let byDesc = cat.discover(%*{"query": "game development"})
+  check("a query matching only the description reaches the component",
+        byDesc["count"].getInt() == 1 and
+        ($byDesc).contains("orx_docs"), $byDesc)
+  let plain = Catalog(components: initTable[string, ComponentReg](),
+                      toolIndex: initTable[string, string]())
+  plain.components["bare"] = ComponentReg(name: "bare",
+    tools: @[ToolReg(name: "bare_tool", schema: %*{
+      "type": "object", "description": "does a thing",
+      "x-harness": {"onDemand": true}})])
+  let bareReg = plain.discover(%*{})
+  check("an undeclared description is omitted, not empty",
+        bareReg["components"][0]{"description"} == nil, $bareReg)
+
 proc main() =
   discoveryUnitChecks()
   discoverySearchChecks()
+  descriptionChecks()
   if getEnv("NIF_DISCOVER_UNIT_ONLY") == "1":
     report("DISCOVER UNIT TEST")
     return

@@ -311,7 +311,7 @@ proc onBus(c: Component, subject: string, data: string) =
       else:
         components.del(name)
 
-let comp = newComponent("observe", "0.1.0")
+let comp = newComponent("observe", "0.1.0", "Bounded live bus ring, listen/trace probes and capture export.")
 discard comp.tap(">", onBus)
 
 proc serviceSubject(name: string): string =

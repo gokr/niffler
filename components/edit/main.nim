@@ -2177,7 +2177,7 @@ proc hWrite(c: Component, args: JsonNode): JsonNode =
 # ---------------------------------------------------------------------------
 # component
 
-let comp = newComponent("edit", "0.3.0")
+let comp = newComponent("edit", "0.3.0", "File tools: read, edit, write, replace_across and undo_last_edit with staleness and read-scope gates.")
 
 discard comp.tool("read", toolSchema(%*{
   "reads": {"type": "array", "minItems": 1, "maxItems": 12,

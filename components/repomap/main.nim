@@ -261,7 +261,7 @@ proc hRepoMap(c: Component, args: JsonNode): JsonNode =
 # ---------------------------------------------------------------------------
 # component
 
-let comp = newComponent("repomap", "0.1.0")
+let comp = newComponent("repomap", "0.1.0", "A ranked ~1KB map of the workspace's key files and symbols; auto-appended at conversation start.")
 
 discard comp.tool("repo_map", toolSchema(%*{
   "workspace": {"type": "string",

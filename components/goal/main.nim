@@ -128,7 +128,7 @@ proc announce(c: Component, conv: string, rec: GoalRecord) =
 # ---------------------------------------------------------------------------
 # tools
 
-let comp = newComponent("goal", "0.1.0")
+let comp = newComponent("goal", "0.1.0", "The conversation's durable objective record: set, amend, read and inspect its history.")
 
 proc writeResult(c: Component, conv: string, rec: GoalRecord, rev: int,
                  by: GoalUpdatedBy): JsonNode =

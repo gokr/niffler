@@ -578,8 +578,11 @@ No frozen prompt prefix or conversation history changes.
 reg.admit              # optional pre-subscription admission request (raw registration
                        #   JSON); system core replies {ok, name, pid, reason}
 reg.publish            # component process announces itself on connect
-                       #   {name, version, pid, tools: [ {name, schema} ], client?,
-                       #    slash?: [SlashCommand]}; repeated logical name +
+                       #   {name, version, description?, pid, tools: [ {name, schema} ],
+                       #    client?, slash?: [SlashCommand]}; description is the
+                       #    component's own one-sentence statement of what it is
+                       #    for — discover shows it and matches queries against it;
+                       #    repeated logical name +
                        #    identical contract joins its replica group, except
                        #    `store` (one PID; see the admission note above)
 reg.depart             # {name, pid, ...}, graceful process departure; the logical

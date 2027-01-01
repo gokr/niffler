@@ -484,7 +484,7 @@ func run() int {
 		}
 		return 0
 	}
-	comp := sdk.New("mcp-"+*server, bridgeVersion).DeferAnnounce()
+	comp := sdk.New("mcp-"+*server, bridgeVersion).WithDescription("One external MCP server bridged onto the bus: its tools as Bushido tools.").DeferAnnounce()
 	if err := comp.Connect(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1

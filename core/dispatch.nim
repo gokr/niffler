@@ -1658,6 +1658,7 @@ proc handleCoreTool*(ct: CoreTools, tool: string, args: JsonNode): JsonNode =
         var entry = %*{"name": name, "version": reg.version, "pid": reg.pid,
                        "pids": reg.pids, "replicas": max(reg.pids.len, 1),
                        "tools": tools, "registeredAt": reg.registeredAt}
+        if reg.description.len > 0: entry["description"] = %reg.description
         # The interactive-client flag must survive snapshot reseeding: a child
         # session runner (subagent) routes its fallback approvals through
         # clientCount() — a dropped flag makes every approval there deny.

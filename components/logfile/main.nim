@@ -220,7 +220,7 @@ for kind, path in walkDir(logDir):
      componentFiles.len < maxComponentFiles():
     componentFiles[name] = true
 
-let comp = newComponent("logfile", "0.1.0")
+let comp = newComponent("logfile", "0.1.0", "Rotating JSONL log sink and bounded persisted-log search.")
 let configuredSubjects = getEnv("NIF_LOGFILE_SUBJECTS")
 if configuredSubjects.len == 0:
   patterns.add("ev.log.>")

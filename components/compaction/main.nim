@@ -246,7 +246,7 @@ proc auxiliaryChat(c: Component, args: JsonNode, sessionId, cancelId: string,
   raise newException(IOError, "auxiliary chat timed out after " & $timeoutMs & "ms")
 
 proc main() =
-  let comp = newComponent("compaction", "0.1.0")
+  let comp = newComponent("compaction", "0.1.0", "The replaceable compaction implementation: proposes and commits a checkpoint at context pressure.")
   let schema = toolSchema(%*{
     "version": {"type": "integer", "description": "Contract version (must be 1)"},
     "sessionId": {"type": "string", "description": "Parent conversation identity (provenance only; auxiliary calls use their own id)"},

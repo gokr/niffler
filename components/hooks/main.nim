@@ -300,7 +300,7 @@ proc preflightHandler(c: Component, a: JsonNode): JsonNode =
   reply
 
 proc main() =
-  let comp = newComponent("hooks", "0.1.0")
+  let comp = newComponent("hooks", "0.1.0", "Run operator shell commands when selected bus events fire (JSON on stdin).")
   loadDotEnv(harnessRoot() / ".env")
 
   let timeoutMs = block:

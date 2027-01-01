@@ -197,7 +197,7 @@ func tail(s string, n int) string {
 }
 
 func main() {
-	comp := sdk.New("llm-openai", "0.1.0")
+	comp := sdk.New("llm-openai", "0.1.0").WithDescription("Minimal non-streaming OpenAI-compatible LLM adapter used as an example.")
 	// Every request owns its HTTP client and result state; the context table is
 	// immutable after startup, so independent chat calls may overlap safely.
 	comp.ToolConcurrent("chat", map[string]any{

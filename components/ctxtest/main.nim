@@ -13,7 +13,7 @@ import std/[json, os, osproc, sequtils, strutils, tables, times]
 import natsnim
 import niffler/sdk
 
-let comp = newComponent("ctxtest", "0.1.0")
+let comp = newComponent("ctxtest", "0.1.0", "Test fixture component for context-management contract tests.")
 
 var chatStage = initTable[string, int]()
   ## sessionId -> chat calls served (single-threaded SDK poll loop)

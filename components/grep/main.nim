@@ -22,7 +22,7 @@ var gCallGate: FsGate
   ## form registers handlers that cannot see raw arguments, and the wrapper
   ## below is the site that can.
 
-let comp = newComponent("grep", "0.1.0")
+let comp = newComponent("grep", "0.1.0", "Ripgrep-backed content search (grep) and repo file listing (files).")
 
 const maxOutputBytes = 32_000
   ## Line-capped already (max_results, default 200 lines), so the byte cap

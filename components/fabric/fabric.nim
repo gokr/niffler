@@ -17,7 +17,7 @@ import natsnim
 import niffler/sdk
 import framing
 
-let comp = newComponent("fabric", "0.1.0")
+let comp = newComponent("fabric", "0.1.0", "Programmable tool calling: the model writes a Nim program that orchestrates tool calls and returns only its result.")
 
 const
   maxResultChars = 50_000

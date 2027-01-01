@@ -8,7 +8,7 @@ import natsnim
 import niffler/sdk
 import guard
 
-let comp = newComponent("bash", "0.1.0")
+let comp = newComponent("bash", "0.1.0", "Shell commands with timeout, output cap and process-group kill; right for builds, tests and pipelines.")
 
 const maxCaptureBytes = 2_000_000
   ## Hard bound on what one command's output may produce. The capture is

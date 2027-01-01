@@ -34,7 +34,7 @@ let backoffMaxS = parseFloat(getEnv("NIF_VON_BACKOFF_MAX_S", "60")).max(1.0)
 
 proc endpoint(): string = "http://" & host & ":" & port & "/v1/systemone"
 
-let comp = newComponent("von", "0.1.0")
+let comp = newComponent("von", "0.1.0", "Supervised launcher for the Von decision runtime behind jev.")
 
 var state = if fileExists(binPath): "starting" else: "absent"
 var stateSince = epochTime()

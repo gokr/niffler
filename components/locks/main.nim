@@ -57,7 +57,7 @@ type
 
 const storeKind = "lock-lease"
 
-var comp = newComponent("locks", "0.1.0")
+var comp = newComponent("locks", "0.1.0", "Cooperative write leases over file paths, so concurrent conversations cannot interleave writes.")
 
 var gLeases: seq[Lease]
   ## The live lease table (see loadTable). Loaded once at boot, then kept in

@@ -32,7 +32,7 @@ import std/[json, strutils, times]
 import natsnim
 import niffler/sdk
 
-let comp = newComponent("config", "0.1.0")
+let comp = newComponent("config", "0.1.0", "The discoverable configuration surface: declared domains with schema-validated get, patch and reset.")
 
 const
   declKind = "configdecl"        ## store kind holding declarations

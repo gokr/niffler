@@ -42,7 +42,7 @@ import niffler/agentdefs
 import niffler/forkcut
 import checkout
 
-let comp = newComponent("agent", "0.1.0")
+let comp = newComponent("agent", "0.1.0", "Subagent sessions: spawn, run, ask, wait, stop, steer, notices and fork, with durable settlement notices.")
 
 const taskPreamble =
   "You are a subagent. Work autonomously on the task below using the " &

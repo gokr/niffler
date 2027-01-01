@@ -75,7 +75,7 @@ proc toSHA256(s: string): string =
   for v in h:
     result.add(toHex(v, 8))
 
-let comp = newComponent("git", "0.1.0")
+let comp = newComponent("git", "0.1.0", "Repository inspection and safe mutations: status, diff, log, show, blame, commit, merge and worktrees.")
 
 var gGitPath = ""  ## absolute path to a git binary that is not ourselves
 

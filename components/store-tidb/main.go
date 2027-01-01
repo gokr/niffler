@@ -89,7 +89,7 @@ func main() {
 		fmt.Println("store-tidb: serving documents for instance " + boundOwner)
 	}
 
-	comp := sdk.New("store", "0.1.0").RequireAdmission()
+	comp := sdk.New("store", "0.1.0").WithDescription("The single-writer document store over the bus (TiDB/MySQL engine) for cluster deployments.").RequireAdmission()
 	comp.
 		Tool("store_claim", claimSchema(), claimHandler(db, boundOwner)).
 		// Reads are concurrent: a slow search or a large list must not block

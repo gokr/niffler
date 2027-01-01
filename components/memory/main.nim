@@ -328,7 +328,7 @@ proc renderHit(hit: Hit): JsonNode =
 # ---------------------------------------------------------------------------
 # config
 
-let comp = newComponent("memory", "0.1.0")
+let comp = newComponent("memory", "0.1.0", "Durable cross-conversation facts per repository: remember, search, get, list and forget.")
 
 # The recall knobs are the only tunables that change behaviour a user notices,
 # so they are a declared domain rather than env-only (CONFIG-CONTRACT.md: an

@@ -84,6 +84,10 @@ type
   Component* = ref object
     name*: string
     version*: string
+    description*: string  ## one sentence: what this component is for. Travels
+                          ## in reg.publish so `discover` and the expert peer
+                          ## know what a component offers without reading a
+                          ## manual; absent means "no declared description".
     client*: bool  ## interactive frontend (reg.publish carries "client": true)
     tools*: seq[Tool]
     slashCommands*: seq[JsonNode]  ## declared slash command specs (docs/WIRE.md)
@@ -134,9 +138,9 @@ proc ensureLib() =
       raise newException(IOError, "nats_Open: " & getErrorString(st))
     libOpened = true
 
-proc newComponent*(name, version: string): Component =
+proc newComponent*(name, version: string, description = ""): Component =
   ensureLib()
-  result = Component(name: name, version: version)
+  result = Component(name: name, version: version, description: description)
 
 proc tool*(c: Component, name: string, schema: JsonNode,
            handler: ToolHandler, xharness: JsonNode = nil): Component =
@@ -633,6 +637,8 @@ proc regPayload(c: Component): JsonNode =
     toolsJson.add(%*{"name": t.name, "schema": t.schema})
   result = %*{"name": c.name, "version": c.version,
               "pid": getCurrentProcessId(), "tools": toolsJson}
+  if c.description.len > 0:
+    result["description"] = %c.description
   # The root this component serves. Core refuses a registration whose root is
   # not its own: such a process subscribed to its component-name queue group
   # on this bus and would answer a slice of THIS harness's calls from another

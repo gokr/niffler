@@ -97,7 +97,7 @@ func main() {
 	defer stop()
 	ctx, shutdownCancel := context.WithCancel(signalCtx)
 
-	comp := sdk.New("models", "0.1.0")
+	comp := sdk.New("models", "0.1.0").WithDescription("The models.dev provider and model catalog with strict resolution and plugin overlays.")
 	catalog.comp = comp
 	comp.Tap("reg.publish", func(_ *sdk.Component, _ string, data []byte) {
 		if catalog.register(data) {

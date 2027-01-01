@@ -183,7 +183,7 @@ proc contextFileName(path: string): string =
   splitFile(path).name & ".md"
 
 proc main() =
-  let comp = newComponent("systemprompt", "0.1.0")
+  let comp = newComponent("systemprompt", "0.1.0", "The conversation constitution: composes the system prompt from the shipped base prompt, project context and prompt_hint slots.")
   let root = getEnv("NIF_ROOT", getCurrentDir())
 
   let hintSchema = toolSchema(%*{

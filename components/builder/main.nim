@@ -179,7 +179,7 @@ const cancelFreshSeconds = 30.0
 var cancelSub: ptr natsSubscription
 var cancelledSessions: seq[tuple[sessionId: string, at: float]]
 
-let comp = newComponent("builder", "0.1.0")
+let comp = newComponent("builder", "0.1.0", "Compile agent-written Nim/Go/TypeScript components and manifest-v2 plugin recipes into var/bin.")
 
 proc drainCancels(mySession: string): bool =
   ## Poll cancel.builder non-blocking; true when a fresh cancel targets

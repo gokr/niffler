@@ -535,7 +535,7 @@ proc hList(c: Component, args: JsonNode): JsonNode =
 # ---------------------------------------------------------------------------
 # component
 
-let comp = newComponent("processes", "0.1.0")
+let comp = newComponent("processes", "0.1.0", "Long-running background commands with an id, poll, kill and exit notices.")
 
 proc processNotices(args: JsonNode): JsonNode =
   ## Durable completion outbox, serialized with reaping. Peek never acknowledges.

@@ -115,7 +115,7 @@ func main() {
 		fmt.Println("store-sqlite: serving documents for instance " + db.owner)
 	}
 
-	comp := sdk.New("store", "0.1.0").RequireAdmission()
+	comp := sdk.New("store", "0.1.0").WithDescription("The single-writer document store over the bus (SQLite engine): put/get/list/search/del with revisions.").RequireAdmission()
 	comp.
 		Tool("store_claim", claimSchema(), claimHandler(db.DB, db.owner)).
 		// Reads are concurrent: a slow search or a 1000-row list must not

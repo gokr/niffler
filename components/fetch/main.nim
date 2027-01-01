@@ -22,7 +22,7 @@ import niffler/configowner
 import niffler/maskedtools
 import pkg/htmlparser
 
-let comp = newComponent("fetch", "0.1.0")
+let comp = newComponent("fetch", "0.1.0", "Fetch a public http(s) URL and return clean text, with size caps and spill files.")
 
 const
   MaxTimeoutMs = 120_000

@@ -99,6 +99,10 @@ type tapBinding struct {
 type Component struct {
 	Name    string
 	Version string
+	// Description is one sentence: what this component is for. It travels in
+	// reg.publish so `discover` and the expert peer know what a component
+	// offers; empty means "no declared description".
+	Description string
 	// Client marks this component as an interactive frontend (UI): its
 	// registration carries "client": true and an autostarted core (see
 	// EnsureHarness) stays alive while at least one interactive client is
@@ -196,6 +200,14 @@ func New(name, version string) *Component {
 		dispatchDone:    make(chan struct{}),
 	}
 	c.owner = c
+	return c
+}
+
+// WithDescription sets one sentence describing what this component is for.
+// It travels in reg.publish so `discover` and the expert peer know what a
+// component offers without reading a manual. Chainable.
+func (c *Component) WithDescription(desc string) *Component {
+	c.Description = desc
 	return c
 }
 
@@ -1420,6 +1432,9 @@ func (c *Component) registrationData() ([]byte, error) {
 		// from a different database). See the reg.publish guard in
 		// core/catalog.nim.
 		"root": HarnessRoot(),
+	}
+	if c.Description != "" {
+		payload["description"] = c.Description
 	}
 	if len(c.slash) > 0 {
 		payload["slash"] = c.slash

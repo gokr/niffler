@@ -35,7 +35,7 @@ import niffler/sdk
 import niffler/httpx
 import versions
 
-let comp = newComponent("plugins", "0.1.0")
+let comp = newComponent("plugins", "0.1.0", "Install, update, search and remove community component packages (GitHub topic niffler-component).")
 
 const githubApi = "https://api.github.com"
 const topic = "niffler-component"

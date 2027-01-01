@@ -3,7 +3,7 @@
 import std/[os, osproc, json, times]
 import niffler/[sdk, procutil]
 
-let c = newComponent("local-embed", "0.1.0")
+let c = newComponent("local-embed", "0.1.0", "Local embedding provider used by vector search and semantic tools.")
 var child: Process
 var state = "absent"
 var retryAt = 0.0

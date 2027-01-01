@@ -368,7 +368,7 @@ func decodeArgs(raw json.RawMessage, target any) error {
 }
 
 func main() {
-	comp := sdk.New("provider", "0.3.0")
+	comp := sdk.New("provider", "0.3.0").WithDescription("The LLM provider registry: add, list, switch, active, remove, export/import and OAuth login.")
 	sc := &storeClient{c: comp}
 	oauth := newOAuthManager(sc, comp)
 	defer oauth.close()

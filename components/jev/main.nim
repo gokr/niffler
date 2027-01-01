@@ -22,7 +22,7 @@ proc taskSearchQuery(task: string): string =
     if cleaned.len > result.len and cleaned.len <= 200:
       result = cleaned
 
-let comp = newComponent("jev", "0.1.0")
+let comp = newComponent("jev", "0.1.0", "Advisory discovery over a local decision model: recommend, suggest and decide.")
 
 const
   MaxStateBytes = 12_000

@@ -10,7 +10,7 @@ if paramCount() == 2 and paramStr(1) == "--fleet-worker":
   workerMain()
   quit(0)
 
-let comp = newComponent("fleet", "0.1.0")
+let comp = newComponent("fleet", "0.1.0", "Opt-in SSH/Lima provisioning and scoped fleet job lifecycle (approval-gated).")
 proc schema(properties: JsonNode, required: seq[string], description: string): JsonNode =
   %*{"type": "object", "properties": properties, "required": required,
     "additionalProperties": false, "description": description}

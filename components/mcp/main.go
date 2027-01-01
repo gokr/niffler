@@ -156,7 +156,7 @@ func main() {
 		bridgeBin = root + "/var/bin/mcp-bridge"
 	}
 
-	comp := sdk.New("mcp", defaultManagerVersion)
+	comp := sdk.New("mcp", defaultManagerVersion).WithDescription("MCP server registry: add, edit, remove, list, search and refresh external Model Context Protocol servers.")
 	m := &manager{comp: comp, bridgeBin: bridgeBin, root: root,
 		owner:        sdk.OwnerStore{Kind: mcpSettingsKind, ID: mcpSettingsID},
 		packageOwner: sdk.OwnerStore{Kind: mcpPackagesKind, ID: mcpSettingsID}}
