@@ -5803,6 +5803,17 @@ best-effort: a gateway may ignore it.
 | `expert_reload` | Rebuild the knowledge prefix of every followed session from the live catalog (new cache epoch). |
 | `expert_status {session_id?}` | With `session_id`: that follow's frame, knowledge version, per-session counters (judgments, silences, steers, accepted, rejected, staleDrops, errors), the prefix diagnostics (`liveTools`, `skills`, `prefixChars`, `prefixBudgetTokens`) and judge token totals (`tokens {prompt, cached, completion}`). Without: followed targets plus lifetime diagnostics (the same counters and token totals, lifetime). |
 
+**From the terminal (`/expert`).** niffler-tui exposes the same controls as a
+built-in command: `/expert on` arms a follow for the shown conversation
+(`expert_follow`, approval-gated), `/expert off` stops it (a durable opt-out
+automatic following respects), `/expert auto on|off` flips the harness-wide
+`expert.follow` setting (the same domain `/config expert.follow` edits: judge
+model/provider, `minToolCalls`, `maxFollows`, `skipPrefixes`), `/expert config`
+opens that settings editor, and a bare `/expert` (or `/expert status`) prints
+whether this conversation is followed, the auto setting, the judge model and
+the counters. While the peer watches a conversation the TUI header shows an
+`expert:auto` / `expert:following` chip and the activity note reports a steer.
+
 **Automatic following (`expert.follow`).** The peer can arm itself: the
 declared `expert.follow` domain (`expert_config`, `config_list`/`config_patch`)
 has `auto` (default `false`, also `NIF_EXPERT_AUTO=1`), `judgeModel` /
