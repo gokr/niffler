@@ -346,7 +346,7 @@ Niffler 沒有單一設定檔。環境用於啟動決策，儲存文件與對話
 | `NIF_CTX_RESERVE` | context 准入所保留的輸出 token；預設為模型解析出的目錄輸出上限，未知時為 `16384`；`0` 停用保留 | catalog output cap |
 | `NIF_COMPACTION_TOOL` | runner 選定的 contract-v1 候選工具；空值停用摘要，但不影響 prune/trim/錯誤准入 | `compaction_propose` |
 | `NIF_COMPACTION_TIMEOUT_MS` | 整個候選呼叫的期限，限制在 5000–600000 ms；runner 將它作為 dispatch 界限（`budget.timeoutMs`）傳遞，而候選工具自身的 `x-harness.timeoutMs` 是同樣的 600000 上限，因此最高到此限制的配置才是 runner 實際等待的（高於限制的值仍只會延長元件的輔助呼叫期限——runner 先放棄，而快照等待 600 秒的掃掠） | `90000` |
-| `NIF_COMPACTION_MAX_LLM_CALLS` | 授予單次嘗試的輔助摘要呼叫預算，限制在 1–16；候選回報的呼叫數多於授予數時會被視為無效而拒絕，且授予數會縮放請求的 `maxTotalInputTokens`/`maxTotalOutputTokens`。隨附的 `compaction` 元件進行一次輔助呼叫，並在摘要被輸出上限截斷時以加倍的輸出上限和 `reasoning_effort: "low"` 再重試一次，回報實際的 `llmCalls` 數量——此預算是給會迭代的摘要器用的 | `4` |
+| `NIF_COMPACTION_MAX_LLM_CALLS` | 授予單次嘗試的輔助摘要呼叫預算，限制在 1–16；候選回報的呼叫數多於授予數時會被視為無效而拒絕，且授予數會縮放請求的 `maxTotalInputTokens`/`maxTotalOutputTokens`。隨附的 `compaction` 元件對超過單次請求的涵蓋跨度按塊進行輔助呼叫（每塊適合模型視窗 `budget.maxInputTokensPerCall`，並合併進前一次呼叫產生的部分檢查點），並在摘要被輸出上限截斷時以加倍的輸出上限和 `reasoning_effort: "low"` 再重試一次，回報實際的 `llmCalls` 數量——此預算是給會迭代的摘要器用的 | `4` |
 | `NIF_COMPACTION_MAX_SUMMARY_TOKENS` | 每次呼叫的 checkpoint 輸出上限，限制在 128–32768，且隨附元件以 128 為下限 | `4096` |
 | `NIF_OBSERVE_RING` | observe 全域環中保留的訊息數；接受範圍 1–10000，超出時元件以非零值結束 | `2000` |
 | `NIF_OBSERVE_RING_BYTES` | 全域環中保留的近似 wire 位元組數；接受範圍 65536–104857600 | `16777216` |
@@ -819,6 +819,8 @@ Core 會監看一段會話使用了模型 context window 的多少，並以*極�
 
 - `session {roots: {add?: [path], remove?: [path]}}` 是**人類**擴大會話工作區集合的方式 —— 當工作屬於同層 checkout 時，正是 `[E_WRITE_OUTSIDE] … is outside this conversation's workspace` 的解法。它和其餘會話控制一樣是不帶 content 的控制呼叫，並在**工具呼叫之間**生效：已經在飛的回合保持它開始時的集合。項目必須是絕對路徑且目錄存在；檔案系統根會被拒絕，主工作區也一樣（它已在集合中），集合上限為包含主工作區在內的八個根。整個清單在生效前會先驗證並持久化，持久化失敗會拒絕這次變更，而不是留下一個重啟後不存在的生效授權。授權會擴大會話可觸及的範圍 —— 寫入柵欄，以及透過 `x-harness.workspace` 告知元件的那些樹（因此 `lsp` 會把同層 checkout 索引進來而不是拒絕）—— 並在狀態回讀中以 `grantedRoots` 返回。它不授予別的任何東西：審批模式、預算與 provider 固定是各自獨立的控制，而被授予的根不是隔離邊界。
 
+  **不是來自人類自己用戶端的授權必須經過核准。** 人類的 TUI（`/roots add`）是已註冊的互動式用戶端（`client: true`），其呼叫攜帶該用戶端作為信封的 caller，因此授權直接生效——這正是文件描述的形式。`cli run` 也是如此（它在自己的執行期間註冊為用戶端）。來自其他任何人的呼叫——模型，透過 shell 或工具，包括裸 `cli call`——沒有互動式呼叫方，屬於**策略變更**，會走與工具閘門相同的核准傳輸：請求將工具命名為 `roots`，並在 `roots.add` / `roots.remove` 下攜帶路徑（以及將產生的結果集合），由人類在一般的核准彈窗中回答。核准 → 授權被套用並持久化；拒絕、未回答或無法聯繫 → `{"error": "root change not approved", "code": "approval-denied"}`，先前的集合保持不變。無效請求（相對路徑、缺失、`/`、主工作區）會在詢問任何人**之前**被驗證拒絕。將提示標記為「always」的人類會像其他核准一樣為那個會話記錄這一點，之後的根變更會遵守它；會話籠統的 `/approvals auto` **不會**擴大柵欄。
+
 - `session {sessionId, content?, provider?, model?, thinking?, title?, cwd?, profile?, discovery?, tools?, maxRounds?, maxCalls?, maxTokens?, roots?}` 接受一個會話範圍的 provider 與模型覆寫。`provider` 指名一個已儲存的 provider 暱稱（空值會清除它，回到 harness 全域預設）；僅指定 model 的呼叫會在同一次標頭寫入中解析並釘住其所屬的 provider，因此 provider 與 model 總是一起出現——model 不會在事後因為另一個 UI 切換了全域預設而被送往不支援它的 provider。無法解析的明確 `provider` 是一個指名它的錯誤，而不是靜默回退（見 WIRE.md「Provider/model pins are one selection」）。僅指定 model 的呼叫會在不進行推論的情況下持續保存並解析該選取；帶有空值的存在則會清除它。`profile` 指名一個已儲存的工具 profile，僅在會話的第一次呼叫時解析進直接工具集（`NIF_PROFILE` 提供預設值）；未知的 profile 會使該呼叫失敗，而續接會忽略該引數。`thinking` 是推理強度，為 `""`、`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` 之一；`""` 是 provider 預設值（UI 顯示為「auto」），且是唯一能清除先前選擇的值；`none` 明確要求不進行推理，與 provider 預設值不同。它會以 `reasoning_effort` 轉送給 provider——且僅在非空時，因此不支援該欄位的 provider 永遠不會看到它；`llm` 轉接器會將該值對應到各協定自身的形式（Codex `reasoning {effort, summary}`、Anthropic `thinking` 加上 `output_config.effort`）——並攜帶於會話標頭上。當 provider 拒絕該**值**時，`llm` 會記錄 `status=effort-rejected`，並在不帶該欄位的情況下重試一次，而不是讓該回合失敗。
   `discovery {…}` 是明確的用戶端探索：它執行 `discover`，將 schemas 記錄於持久 discovery summary 中，並將它們附加為一則使用者訊息——不進行 LLM 回合，也不晉升進直接工具集。
   Core 會將該選擇儲存於會話標頭，並在一個回合中的所有工具回合間釘住已解析的模型。
@@ -871,7 +873,7 @@ Core 會監看一段會話使用了模型 context window 的多少，並以*極�
   ref 讀回。預設值：2000 行、50 個符合、20 個命中；該工具為隨選且
   讀取效應，且它為 `runner` 豁免，因此 subagents 永遠能觸及它。
 - provider 回報的 `context-overflow` 每個邏輯請求最多獲得兩次有收據背書的復原嘗試。相同的 prune → compactor → trim 順序會重新測量；
-  第三次溢出即為終止，絕不是無界的重試迴圈。第一次嘗試採用拒絕所命名的視窗與提示 token 數，並在上限之下留出餘量（`window/128 + 512`）來夾限回覆預算。不攜帶 provider 計數的再次拒絕證明本機估算偏低：第二次嘗試依該低估量提高校正偏移，並以 provider 的尺度重新測量每一級，而非重送幾乎相同的提示。當
+  第三次溢出即為終止，絕不是無界的重試迴圈。第一次嘗試採用拒絕所命名的視窗與提示 token 數，並在上限之下留出餘量（`window/128 + 512`）來夾限回覆預算。不攜帶 provider 計數的再次拒絕證明本機估算偏低：在階梯重新測量之前提高校正偏移——當拒絕未命名上限時提高 `max(localCount div 7, 1)`，當它命名了上限時採用硬性餘量 `ceiling - requestedReply`（provider 拒絕了 prompt + 該回覆對照其上限，因此 prompt 本身就至少是餘量）。一個未真正調降預算的回覆預算夾限不算縮減；prompt 必須降下來，並以 provider 的尺度重新測量每一級，而非重送幾乎相同的提示。當
   容量未知且拒絕未攜帶可解析的 window 時，每次
   嘗試會盲目縮減（無損剪除，然後修剪至最新請求），
   且只有在候選確實縮小時才會送出重試——一個
