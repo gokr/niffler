@@ -179,6 +179,19 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   handler serves a queued call; a `withExclusive` section does not) against a
   real component, and `docs/MANUAL.md` and `AGENTS.md` document the rules.
 
+- **Compaction packs an oversized covered span into per-call chunks.** The
+  auxiliary summarization request had no per-call ceiling — only the runner's
+  total input budget (`target * maxLlmCalls`) — so a span larger than the model
+  window went out as one request, the provider refused it, and compaction could
+  never commit. Core now passes the model window as
+  `budget.maxInputTokensPerCall`, and the compactor
+  (`components/compaction/pack.nim`) prices the covered rows and packs them
+  into sequential chunks that fit, cutting only at whole-message/tool-group
+  boundaries, replacing a group too large to send with an explicit omission
+  marker, and merging each chunk into the partial checkpoint the previous call
+  produced. `maxLlmCalls`/`maxTotalInputTokens`/`maxTotalOutputTokens` still
+  bound the attempt; exhaustion is a decline, never recursion.
+
 ### Changed
 
 - **The website now covers the whole 0.7.0 surface.** The release line links
@@ -223,6 +236,43 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   while working. `docs/MANUAL.md` and `AGENTS.md` document the rules.
 
 ### Fixed
+
+- **A root grant requested by a model now needs a human's approval.**
+  `session {roots: {add/remove: …}}` widens a conversation's write fence, but
+  only subagents were refused it, so a root conversation's own model could
+  grant itself a new root with no prompt. The change is now routed by caller:
+  a registered interactive client (`client: true` — the TUI's `/roots add`,
+  `cli run`) applies it directly, while any other caller (the model, a tool, a
+  bare `cli call`) is asked on the existing approval transport with
+  `tool: "roots"` and the proposed `roots: {add, remove, current}`, applying
+  on `ok: true` and failing closed with
+  `{"error": "root change not approved", "code": "approval-denied"}`
+  otherwise. Validation still runs first; the conversation's blanket
+  `approvals: auto` does not open the gate, though a human's explicit
+  "always" for `roots` on that conversation is honored. New
+  `isInteractiveClient` check in `core/catalog.nim`; `tests/t_roots_gate.nim`
+  covers approve, deny, silence, client-direct, invalid-first, removal and
+  auto-mode.
+
+- **Compaction of a span containing an image no longer fails with
+  `key not in object`.** `summarizableMessage` deleted the storage-only
+  `attachText` field unconditionally, but core's `snapshotForm` has already
+  dropped it from snapshot rows, so Nim's `JsonNode.delete` raised KeyError
+  and every attempt on an image-carrying span answered
+  `Nothing compacted: compactor call failed: key not in object`, stalling the
+  compaction ladder. `attachments` and `attachText` are now deleted only when
+  present; the image row is summarized as an elided-text marker.
+
+- **Context-overflow recovery now learns from a refusal that names no
+  count.** A provider answering only `{"error":"Context limit exceeded"}`
+  left the calibration offset at 0, so the reply-budget clamp could compute a
+  value at or above the requested cap, count it as progress, and resend a
+  byte-identical request. The refusal is now treated as a measurement: the
+  prompt must be at least `ceiling - requestedReply`, raising calibration
+  before the ladder re-measures, and a clamp that does not actually lower the
+  reply budget no longer counts as a reduction (the prompt itself must be
+  reduced). The under-count rule still applies when the refusal carries no
+  ceiling at all.
 
 - **Context-overflow recovery no longer strands the turn after one retry.**
   The recovery path in `core/conversation.nim` was a single shot: an estimator
