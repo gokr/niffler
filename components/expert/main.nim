@@ -39,6 +39,7 @@
 import std/[algorithm, json, monotimes, sequtils, strutils, tables, times]
 import checksums/md5
 import niffler/sdk
+import niffler/configowner
 
 const
   MaxActivities = 8       # recent tool activities kept in the frame
@@ -65,10 +66,11 @@ const
     ## (~290 → ~10–30 tokens on Synthetic). Only sent when the llm provider
     ## accepts the field; strict providers that reject it should not be
     ## configured as the judge.
-  SkillAllowlist = ["niffler-tools", "niffler-fabric", "niffler-harness"]
-    ## Reviewed skills embedded in the knowledge prefix (docs/research/EXPERT.md
-    ## §2): the allowlist IS the trust boundary. Only the bundled copies are
-    ## accepted — a project/home skill shadowing a name is refused.
+  SkillFallback = ["niffler-tools", "niffler-fabric", "niffler-harness"]
+    ## Skills embedded when the skills component cannot list the bundled set.
+    ## At build time the judge loads EVERY bundled skill (the trusted set is
+    ## whatever the shipped `skills/` tree holds — only source=="bundled" is
+    ## accepted, a project/home copy shadowing a name is refused).
   PrefixFillRatio = 0.80
     ## How much of the judge's context window the cache-stable prefix may
     ## fill: it is sent on every judgment but cached, so filling deep is the
@@ -101,6 +103,9 @@ HOW TO JUDGE — work down this checklist on every observation:
    mechanism prevents? bulk exploration filling the main transcript
    (agent_run), large mechanical fan-out in the main loop (fabric).
 3. Name the EXACT mechanism, and verify it is reachable for THIS session.
+   When the right capability is an ON-DEMAND component the worker has not
+   discovered yet, the steer is: "discover the <component> component and
+   invoke `<tool>` with …" — the judge does the discovery for the worker.
    Live tools are in the agent's prompt; On-demand tools need discover +
    invoke, and a steer toward one must name the component AND the tool to
    invoke, with the invocation's argument shape. If a tool allowlist is
@@ -137,9 +142,18 @@ HOW TO PHRASE A STEER
   sketch for THIS task. Never just say "use fabric".
 - `tools` lists the tools the worker must invoke (the entry points), not the
   program's internal calls.
-- Use the skill knowledge below (niffler-tools, niffler-fabric,
-  niffler-harness) as the authority on when each component fits; name tools
-  exactly as the sections below list them.
+- Use the skill knowledge below (every bundled Niffler skill) as the
+  authority on when each component fits; name tools exactly as the sections
+  below list them.
+- A SKILL is a verdict too: when a workflow guide fits the task (skill_load
+  of an indexed skill below), steer with "load the <name> skill: skill_load
+  {name: \"<name>\"}" and include `skill_load` in `tools`.
+- A PLUGIN is a verdict too: when the task is clearly the domain of an
+  installable package (e.g. an ORX game project and niffler-orx, a weather
+  lookup and niffler-weather), steer with plugin_search + plugin_install of
+  that repo — name BOTH tools in `tools` and say what the plugin provides.
+  Only name a package listed in the plugin catalog below (or the installed
+  list); never invent one.
 
 OUTPUT — strict JSON, nothing else:
 {"action":"silent","reason":"<one line>"}
@@ -304,12 +318,32 @@ proc sessionVisibleTools(comp: Component, sessionId: string):
                %*{"error": clip(e.msg, 120)})
 
 proc skillKnowledge(comp: Component): tuple[text: string, loaded: seq[string]] =
-  ## Load the reviewed skill set from the bundled skills component into the
-  ## knowledge prefix. Fail closed per skill: any error — or a copy whose
-  ## source is not "bundled" (a project/home skill can shadow a bundled
-  ## name; shadowed content must never enter the expert's prompt) — leaves
-  ## that skill out and the static fallback knowledge takes its place.
-  for name in SkillAllowlist:
+  ## Load every BUNDLED skill from the skills component into the knowledge
+  ## prefix. The trust boundary is the source check: a skill is accepted only
+  ## when it reports source "bundled" (the shipped `skills/` tree or the
+  ## compiled-in copies) — a project/home skill shadowing a bundled name is
+  ## refused, because untrusted text must never enter the expert's prompt.
+  ## Fail closed per skill: a failed load simply leaves that skill out and the
+  ## static fallback knowledge takes its place when nothing loaded.
+  var names: seq[string] = @[]
+  try:
+    let listing = comp.request("skills", "skill_list",
+                               %*{"source": "bundled"}, 10_000)
+    if listing{"skills"} != nil and listing{"skills"}.kind == JArray:
+      for sk in listing{"skills"}:
+        let name = sk{"name"}.getStr("")
+        if name.len > 0 and name notin names: names.add(name)
+        if sk{"source"}.getStr("") != "bundled":
+          comp.log("warn", "skill not bundled — refused for expert prefix",
+                   %*{"name": name, "source": sk{"source"}.getStr("")})
+          names.delete(names.high)
+  except CatchableError as e:
+    comp.log("warn", "skill list failed",
+             %*{"error": clip(e.msg, 120)})
+  if names.len == 0:
+    for name in SkillFallback: names.add(name)
+  names.sort()
+  for name in names:
     try:
       let r = comp.request("skills", "skill_load", %*{"name": name}, 10_000)
       if r{"error"} != nil or not r{"ok"}.getBool(false): continue
@@ -326,20 +360,114 @@ proc skillKnowledge(comp: Component): tuple[text: string, loaded: seq[string]] =
       comp.log("warn", "skill load failed",
                %*{"name": name, "error": clip(e.msg, 120)})
 
+proc skillIndex(comp: Component): string =
+  ## One line per AVAILABLE skill in every source (project, home, bundled):
+  ## name — description. The judge can name a skill the worker should load
+  ## (skill_load), including project/home ones whose workflows the worker
+  ## does not know exist until it lists them.
+  try:
+    let listing = comp.request("skills", "skill_list", %*{}, 10_000)
+    if listing{"skills"} == nil or listing{"skills"}.kind != JArray: return ""
+    var rows: seq[string] = @[]
+    for sk in listing{"skills"}:
+      let name = sk{"name"}.getStr("")
+      if name.len == 0: continue
+      let desc = clip(sk{"description"}.getStr("").splitWhitespace().join(" "), 160)
+      let source = sk{"source"}.getStr("")
+      rows.add("- " & name & (if source.len > 0: " (" & source & ")" else: "") &
+               (if desc.len > 0: ": " & desc else: ""))
+    if rows.len == 0: return ""
+    rows.sort()
+    result = "\n## Skills available to load (skill_load {name})\n" &
+             rows.join("\n") & "\n"
+  except CatchableError:
+    discard
+
+var
+  gPluginLines = ""
+  gPluginLinesAt = 0.0
+  gPluginRefreshTried = false
+
+proc pluginCatalog(comp: Component): string =
+  ## A catalog of installable community packages (plugin_search, no query =
+  ## every package tagged niffler-component) so the judge can point out the
+  ## right plugin for a task ("this is an ORX game project — install
+  ## niffler-orx"). Best effort and cached: a GitHub lookup costs seconds and
+  ## is rate-limited, so it is fetched at most once per PluginCatalogTtl and
+  ## a failure leaves the previous catalog (or none) in place.
+  const PluginCatalogTtl = 600.0
+  let now = epochTime()
+  if gPluginLines.len > 0 and now - gPluginLinesAt < PluginCatalogTtl:
+    return gPluginLines
+  if gPluginRefreshTried and now - gPluginLinesAt < PluginCatalogTtl:
+    return gPluginLines
+  gPluginRefreshTried = true
+  gPluginLinesAt = now
+  try:
+    let r = comp.request("plugins", "plugin_search", %*{}, 20_000)
+    if r{"error"} != nil or r{"packages"} == nil or
+        r{"packages"}.kind != JArray:
+      return gPluginLines
+    var rows: seq[string] = @[]
+    for p in r{"packages"}:
+      let repo = p{"repo"}.getStr("")
+      if repo.len == 0: continue
+      let desc = clip(p{"description"}.getStr("").splitWhitespace().join(" "), 140)
+      rows.add("- " & repo & (if desc.len > 0: ": " & desc else: ""))
+    if rows.len > 0:
+      gPluginLines = "\n## Installable plugins (plugin_search / plugin_install {repo})\n" &
+        rows.join("\n") & "\n"
+  except CatchableError:
+    discard
+  gPluginLines
+
+proc installedPlugins(comp: Component): string =
+  ## What this harness already installed (plugin_installed) — an installed
+  ## package needs no search/install, only its component/tool names.
+  try:
+    let r = comp.request("plugins", "plugin_installed", %*{}, 10_000)
+    if r{"packages"} == nil or r{"packages"}.kind != JArray: return ""
+    var rows: seq[string] = @[]
+    for p in r{"packages"}:
+      let name = p{"name"}.getStr("")
+      if name.len == 0: continue
+      var comps: seq[string] = @[]
+      if p{"components"} != nil:
+        for c in p{"components"}:
+          let cn = c{"name"}.getStr("")
+          if cn.len > 0: comps.add(cn)
+      rows.add("- " & name & (if comps.len > 0: " (components: " & comps.join(", ") & ")" else: ""))
+    if rows.len == 0: return ""
+    rows.sort()
+    result = "\n## Installed plugin packages on this harness\n" &
+             rows.join("\n") & "\n"
+  except CatchableError:
+    discard
+
 type ToolHint = object
   name: string
   desc: string
   component: string
 
+type CompHint = object
+  name: string
+  desc: string
+  tools: int
+  hint: string
+
 proc fetchToolHints(comp: Component,
                     visible: tuple[direct, discovered, allowlist: seq[string],
                                    allowlisted: bool]):
-    tuple[live, od: seq[ToolHint]] =
+    tuple[live, od: seq[ToolHint], comps: seq[CompHint]] =
   ## One snapshot of the tool landscape: global direct-tool descriptions
   ## (catalog) filtered down to the observed session's frozen direct set and
   ## allowlist, plus on-demand hints (discover) filtered by the same
   ## allowlist — an allowlisted session cannot even discover tools outside
-  ## it. Hidden tools never enter either list.
+  ## it. Hidden tools never enter either list. `comps` is the COMPONENT view
+  ## (every component that has at least one visible tool): its own one-line
+  ## description plus its tools' summaries, so the judge can recommend
+  ## "discover the <component> component" for capabilities the worker never
+  ## knew existed.
   let haveDirect = visible.direct.len > 0
   try:
     let listing = comp.request("core", "catalog", %*{"op": "list"}, 10_000)
@@ -359,30 +487,51 @@ proc fetchToolHints(comp: Component,
       for c in disc{"components"}:
         # The registry summarises each component (tool counts plus a few
         # when-to-use hints); the per-tool list with descriptions comes from the
-        # component view. Ask only for components that have on-demand tools at
-        # all, so a harness full of MCP servers does not become a call storm.
-        if c{"onDemand"}.getInt(0) == 0: continue
+        # component view. Ask only for components that have tools at all, so a
+        # harness full of MCP servers does not become a call storm.
         let owner = c{"name"}.getStr("")
         if owner.len == 0: continue
+        if c{"onDemand"}.getInt(0) == 0 and c{"direct"}.getInt(0) == 0:
+          continue
+        var ch = CompHint(name: owner,
+                          desc: c{"description"}.getStr(""),
+                          tools: c{"tools"}.getInt(0))
+        let hintArr = c{"hints"}
+        if hintArr != nil and hintArr.kind == JArray and hintArr.len > 0:
+          ch.hint = hintArr[0]{"hint"}.getStr("")
         let view = comp.request("core", "discover",
                                 %*{"component": owner, "limit": 200}, 10_000)
-        let onDemandTools = view{"component"}{"onDemand"}
-        if onDemandTools == nil: continue
-        for t in onDemandTools:
-          let name = t{"name"}.getStr("")
-          if name.len == 0: continue
-          if visible.allowlisted and name notin visible.allowlist: continue
-          result.od.add(ToolHint(name: name, component: owner,
-                                 desc: t{"description"}.getStr("")))
+        let cv = view{"component"}
+        if cv != nil and cv{"description"} != nil and ch.desc.len == 0:
+          ch.desc = cv{"description"}.getStr("")
+        let onDemandTools = cv{"onDemand"}
+        if onDemandTools != nil:
+          for t in onDemandTools:
+            let name = t{"name"}.getStr("")
+            if name.len == 0: continue
+            if visible.allowlisted and name notin visible.allowlist: continue
+            result.od.add(ToolHint(name: name, component: owner,
+                                   desc: t{"description"}.getStr("")))
+        result.comps.add(ch)
   except CatchableError:
     discard
 
-proc renderPrefix(hints: tuple[live, od: seq[ToolHint]],
+proc renderPrefix(hints: tuple[live, od: seq[ToolHint], comps: seq[CompHint]],
                   visible: tuple[direct, discovered, allowlist: seq[string],
                                  allowlisted: bool],
-                  skills: string, liveClip, odClip: int): string =
+                  skills: string, extras: string, skillsExtras: string,
+                  liveClip, odClip: int): string =
   ## Assemble the prefix: policy, skill knowledge (or the static fallback
-  ## when no reviewed skill loaded), and the observed session's tool view.
+  ## when no reviewed skill loaded), the skills index, the plugin catalog and
+  ## the observed session's tool view (tools plus a component roster).
+  var compLines = ""
+  for c in hints.comps:
+    var line = "- " & c.name
+    if c.desc.len > 0: line &= ": " & clip(c.desc, 200)
+    elif c.hint.len > 0: line &= ": " & clip(c.hint, 200)
+    if c.tools > 0: line &= " (" & $c.tools & " tools)"
+    compLines.add(line & "\n")
+  if compLines.len == 0: compLines = "(catalog unavailable)\n"
   var toolLines = ""
   for t in hints.live:
     toolLines.add("- " & t.name & ": " & clip(t.desc, liveClip) & "\n")
@@ -399,7 +548,10 @@ proc renderPrefix(hints: tuple[live, od: seq[ToolHint]],
   if visible.allowlisted:
     allowLine = "\n## Tool allowlist — frozen for this session\nOnly these tools are callable; everything else is unreachable, even via discover: " &
       visible.allowlist.join(", ") & "\n"
-  result = expertPolicy & skills & "\n" & liveLabel & toolLines &
+  result = expertPolicy & skills & skillsExtras & extras & "\n" & liveLabel &
+    toolLines &
+    "\n## Components (discover {component} to inspect; a capability here is " &
+    "reachable via discover + invoke)\n" & compLines &
     "\n## On-demand tools — this session must discover + invoke to reach\n" &
     odLines & allowLine
 
@@ -438,11 +590,14 @@ proc buildKnowledge(comp: Component, sessionId: string,
   let sk = skillKnowledge(comp)
   f.skillsLoaded = sk.loaded
   skills = if sk.text.len > 0: sk.text else: expertFallbackKnowledge
+  let skillsExtras = skillIndex(comp)
+  let extras = installedPlugins(comp) & pluginCatalog(comp)
 
   let hints = fetchToolHints(comp, visible)
   var liveClip = 160
   var odClip = 140
-  result = renderPrefix(hints, visible, skills, liveClip, odClip)
+  result = renderPrefix(hints, visible, skills, extras, skillsExtras,
+                        liveClip, odClip)
   f.prefixChars = result.len
   let charsBudget = f.prefixBudgetTokens * 4
   if f.prefixBudgetTokens > 0 and result.len > charsBudget:
@@ -450,7 +605,8 @@ proc buildKnowledge(comp: Component, sessionId: string,
     while result.len > charsBudget and (liveClip > 40 or odClip > 40):
       liveClip = max(40, liveClip div 2)
       odClip = max(40, odClip div 2)
-      result = renderPrefix(hints, visible, skills, liveClip, odClip)
+      result = renderPrefix(hints, visible, skills, extras, skillsExtras,
+                            liveClip, odClip)
     if result.len > charsBudget:
       var cut = charsBudget - 3
       while cut > 0 and (result[cut].uint8 and 0xC0) == 0x80: dec cut
@@ -492,6 +648,11 @@ proc extractJson(s: string): JsonNode =
   body = body[first .. last]
   result = parseJson(body)
 
+proc emitExpertEvent(comp: Component, kind: string, payload: JsonNode) =
+  ## `ev.expert.<kind>` — how a client (the TUI) learns the peer kicked in:
+  ## a follow armed (auto or by hand), an unfollow, and a delivered steer.
+  comp.emit("ev.expert." & kind, payload)
+
 proc sendAdvise(comp: Component, sessionId: string, f: Follow,
                 turnId, content, reason: string): bool =
   ## Turn-bound delivery: a request/reply to the runner's advise subject. The
@@ -512,6 +673,8 @@ proc sendAdvise(comp: Component, sessionId: string, f: Follow,
     return false
   if reply.args{"accepted"}.getBool(false):
     gAccepted += 1
+    emitExpertEvent(comp, "steer", %*{"sessionId": sessionId, "turnId": turnId,
+      "content": content, "reason": reason})
     return true
   gRejected += 1
   comp.log("info", "advise not accepted",
@@ -729,6 +892,113 @@ proc maybeEvaluate(comp: Component, sessionId: string) =
     evaluate(comp, cands[^1])
   gPending = false
 
+# ---------------------------------------------------------------------------
+# Automatic following (opt-in): follow a ROOT conversation once it has shown
+# real tool work, so the developer gets the advisory peer without arming it by
+# hand. Default off — say `expert.follow {auto: true}` (the declared domain) to
+# enable it. Criteria, all observed from the bus (no polling, no new global
+# state): a root conversation (no sessionmeta.parent), already engaged (at
+# least `minToolCalls` tool calls seen in earlier turns), not an automation
+# root (`bench-*` ids and anything in `skipPrefixes`), not opted out by a
+# human expert_unfollow (durable), and under the `maxFollows` cap.
+
+const expertStore = OwnerStore(kind: "expert-settings", id: "main")
+const expertDomain = "expert.follow"
+
+let expertDeclaration* = %*{
+  "domain": expertDomain, "version": 1, "owner": "expert",
+  "ownerTool": "expert_config", "title": "Expert advisory peer",
+  "description": "When the advisory peer follows conversations by itself, and " &
+    "which model judges them.",
+  "kind": expertStore.kind, "id": expertStore.id, "application": "immediate",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "auto": {"type": "boolean", "default": false, "x-config": {
+        "title": "Follow conversations automatically",
+        "description": "Arm a follow by itself for root conversations that have already done real tool work. Off: only expert_follow arms a follow."}},
+      "judgeModel": {"type": "string", "default": "", "x-config": {
+        "title": "Judge model",
+        "description": "Model for the judgment calls (empty: the harness's active model — costs the worker's model more)."}},
+      "judgeProvider": {"type": "string", "default": "", "x-config": {
+        "title": "Judge provider",
+        "description": "Provider nickname for the judgment calls (empty: the active provider)."}},
+      "minToolCalls": {"type": "integer", "minimum": 1, "maximum": 1000,
+        "default": 4, "x-config": {
+        "title": "Tool calls before auto-follow",
+        "description": "How many tool calls a conversation must have made before it is followed automatically."}},
+      "maxFollows": {"type": "integer", "minimum": 1, "maximum": 16,
+        "default": 3, "x-config": {
+        "title": "Concurrent follows",
+        "description": "Upper bound on how many conversations may be followed at once."}},
+      "skipPrefixes": {"type": "string", "default": "bench-,test-", "x-config": {
+        "title": "Session id prefixes to skip",
+        "description": "Comma-separated session id prefixes never followed automatically (benchmark and test conversations)."}}},
+    "additionalProperties": false}}
+
+var
+  gExpertSnap = newOwnerSnapshot(expertStore)
+  gActivity = initTable[string, int]()   # sessionId -> tool calls seen (this process)
+  gTurns = initTable[string, int]()      # sessionId -> turns seen (this process)
+  gOptOut = initTable[string, bool]()    # durable human unfollows (loaded lazily)
+  gOptOutLoaded = false
+
+proc expertConfigValue(name, envName, dflt: string): string =
+  settingStr(gExpertSnap.values, name, envName, dflt)
+
+proc loadOptOuts(comp: Component) =
+  if gOptOutLoaded: return
+  gOptOutLoaded = true
+  try:
+    for item in comp.storeList("expert-optout", "", 500, 5_000):
+      if item.id.len > 0: gOptOut[item.id] = true
+  except CatchableError:
+    discard
+
+proc autoFollow(comp: Component, sessionId: string) =
+  ## Evaluate the criteria and, when they hold, arm a follow exactly as
+  ## expert_follow does. Cheap and side-effect free while `auto` is off.
+  if not settingBool(gExpertSnap.values, "auto", "NIF_EXPERT_AUTO", false):
+    return
+  if sessionId in gFollows: return
+  let maxFollows = settingInt(gExpertSnap.values, "maxFollows",
+                              "NIF_EXPERT_MAX_FOLLOWS", 3)
+  if gFollows.len >= maxFollows: return
+  loadOptOuts(comp)
+  if gOptOut.getOrDefault(sessionId, false): return
+  let skip = expertConfigValue("skipPrefixes", "NIF_EXPERT_SKIP_PREFIXES",
+                               "bench-,test-")
+  for pre in skip.split(','):
+    let p = pre.strip()
+    if p.len > 0 and sessionId.startsWith(p): return
+  let minCalls = settingInt(gExpertSnap.values, "minToolCalls",
+                            "NIF_EXPERT_MIN_TOOL_CALLS", 4)
+  if gActivity.getOrDefault(sessionId, 0) < minCalls: return
+  if gTurns.getOrDefault(sessionId, 0) < 2: return
+  # Root conversations only: a subagent child is short, allowlisted and
+  # settles before an advisor could help it.
+  try:
+    let info = comp.request("core", "session_info",
+                            %*{"sessionId": sessionId}, 5_000)
+    if info{"parent"}.getStr("").len > 0: return
+  except CatchableError:
+    return
+  var f = gFollows.getOrDefault(sessionId)
+  f.model = expertConfigValue("judgeModel", "NIF_EXPERT_JUDGE_MODEL", "")
+  f.provider = expertConfigValue("judgeProvider", "NIF_EXPERT_JUDGE_PROVIDER", "")
+  clearFrame(f)
+  f.knowledge = buildKnowledge(comp, sessionId, f,
+                               sessionVisibleTools(comp, sessionId))
+  gFollows[sessionId] = f
+  comp.log("info", "auto-following session",
+           %*{"target": sessionId, "knowledgeVersion": f.knowledgeVersion,
+              "skills": f.skillsLoaded, "prefixChars": f.prefixChars,
+              "follows": gFollows.len})
+  emitExpertEvent(comp, "follow", %*{"sessionId": sessionId, "auto": true,
+    "reason": "conversation engaged (" & $gActivity.getOrDefault(sessionId, 0) &
+      " tool calls, " & $gTurns.getOrDefault(sessionId, 0) & " turns)",
+    "knowledgeVersion": f.knowledgeVersion, "skills": f.skillsLoaded})
+
 proc onSessionEvent(comp: Component, subject: string, data: string) =
   var env: Envelope
   try:
@@ -738,7 +1008,18 @@ proc onSessionEvent(comp: Component, subject: string, data: string) =
   if env.kind != ekEvent or env.payload == nil: return
   let p = env.payload
   let sid = p{"sessionId"}.getStr("")
-  if sid.len == 0 or sid notin gFollows: return
+  if sid.len == 0: return
+  if sid notin gFollows:
+    # Not followed (yet): the counters auto-follow needs come from what we
+    # already see on the bus — no store read, no extra subscription.
+    let dotUn = subject.rfind('.')
+    let kindUn = if dotUn >= 0: subject[dotUn + 1 .. ^1] else: subject
+    if kindUn == "toolcall" and p{"phase"}.getStr("") == "start":
+      gActivity[sid] = gActivity.getOrDefault(sid, 0) + 1
+    elif kindUn == "turn" and p{"phase"}.getStr("") == "start":
+      gTurns[sid] = gTurns.getOrDefault(sid, 0) + 1
+      autoFollow(comp, sid)
+    return
   var f = gFollows[sid]
   # Per-session subjects: ev.session.<sessionId>.<kind> — the kind is the
   # last token, the session id rides the payload (and the subject).
@@ -846,7 +1127,7 @@ proc onSessionEvent(comp: Component, subject: string, data: string) =
   else:
     discard
 
-let comp = newComponent("expert", "0.2.0")
+let comp = newComponent("expert", "0.2.0", "An advisory peer that watches followed conversations and steers the model to the right Niffler tool, skill or plugin.")
 gComp = comp
 discard comp.tap("ev.session.>", onSessionEvent)
 
@@ -879,6 +1160,12 @@ comp.tool:
                 "skills": f.skillsLoaded, "prefixChars": f.prefixChars,
                 "prefixBudgetTokens": f.prefixBudgetTokens,
                 "follows": gFollows.len})
+    emitExpertEvent(comp, "follow", %*{"sessionId": session_id, "auto": false,
+      "reason": "expert_follow", "knowledgeVersion": f.knowledgeVersion,
+      "skills": f.skillsLoaded})
+    gOptOut.del(session_id)
+    try: comp.storeDel("expert-optout", session_id)
+    except CatchableError: discard
     %*{"ok": true, "target": session_id,
        "knowledgeVersion": f.knowledgeVersion}
 
@@ -895,11 +1182,18 @@ comp.tool:
       if gFollows.hasKey(session_id):
         dropped.add(session_id)
         gFollows.del(session_id)
+      # A human's unfollow is durable: auto-follow must not re-arm it.
+      try: discard comp.storePut("expert-optout", session_id,
+                                 %*{"unfollowedAt": epochTime()})
+      except CatchableError: discard
+      gOptOut[session_id] = true
     else:
       for sid in gFollows.keys:
         dropped.add(sid)
       gFollows.clear()
     comp.log("info", "unfollowed", %*{"targets": dropped})
+    for sid in dropped:
+      emitExpertEvent(comp, "unfollow", %*{"sessionId": sid})
     %*{"ok": true, "targets": dropped}
 
 comp.tools[^1].schema["x-harness"] = %*{"onDemand": true}
@@ -977,5 +1271,31 @@ comp.tool:
                   "completion": gTokCompletion}}
 
 comp.tools[^1].schema["x-harness"] = %*{"onDemand": true}
+
+# Owner-side settings protocol for the expert.follow domain (config component
+# validates the schema and enforces approval; never call it directly).
+discard comp.tool("expert_config", %*{
+  "type": "object",
+  "properties": {
+    "op": {"type": "string", "enum": ["get", "patch", "reset"]},
+    "patch": {"type": "object"},
+    "properties": {"type": "array", "items": {"type": "string"}},
+    "expectRev": {"type": "integer"}},
+  "required": ["op"],
+  "description": "Owner-side settings protocol for the expert.follow configuration domain. Called by the config component, which validates the schema and enforces approval; never call it directly.",
+  "x-harness": {"hidden": true}},
+  proc(c: Component, args: JsonNode): JsonNode =
+    c.ownerOp(expertStore, args))
+
+discard comp.on("ev.config.updated") do (c: Component, subject: string,
+                                        payload: JsonNode):
+  let changed = payload{"domain"}.getStr("")
+  if changed.len == 0 or changed == expertDomain:
+    gExpertSnap.refresh(c)
+
+var expertDeclared = false
+discard comp.onIdle(500) do (c: Component):
+  if not expertDeclared:
+    expertDeclared = c.declareConfig(expertDeclaration) or expertDeclared
 
 comp.run()

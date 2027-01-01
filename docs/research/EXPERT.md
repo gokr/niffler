@@ -408,10 +408,23 @@ comp.tool:
     ## accepted advice, and stale drops.
 ```
 
-`expert_follow` is explicit and off by default. Its schema should be on-demand
-and approval-gated because it authorizes a background component to observe and
-influence a conversation. The first build does not automatically follow
-subagents or switch targets based on bus activity.
+`expert_follow` is still the explicit, approval-gated arming path. Automatic
+following is now an opt-in declared domain (`expert.follow`: `auto` default
+false, `minToolCalls`, `maxFollows`, `skipPrefixes`, `judgeModel`/
+`judgeProvider`): a ROOT conversation (no `sessionmeta.parent` — subagents are
+still never auto-followed), already engaged (≥ `minToolCalls` tool calls across
+≥ 2 turns), not matching `skipPrefixes`, not opted out by a human
+`expert_unfollow` (durable `expert-optout` record), and under the cap. Arming
+and steering emit `ev.expert.follow`/`unfollow`/`steer` so a client can show
+the peer kicked in.
+
+The knowledge prefix now carries every BUNDLED skill (source-checked, not a
+fixed list), an index of every available skill (any source), the installed and
+installable plugin catalog (`plugin_search {}`), every component's own
+description (`reg.publish description`, also shown and matched by `discover`)
+and every visible tool description — so a steer can recommend a discover of an
+on-demand component, a `skill_load`, or a plugin install (e.g. niffler-orx for
+an ORX project).
 
 The implementation subscribes to `ev.session.>`, filters the target payload,
 maintains the bounded frame, requests `llm.chat` directly with `stream: false`

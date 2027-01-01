@@ -181,8 +181,11 @@ proc main() =
   # The knowledge prefix embeds the reviewed bundled skills (the sandbox
   # runs the real skills component, so the load path is exercised end to
   # end) — the judge's steer guidance comes from them.
-  check("expert loaded the reviewed skills",
-        status{"skills"} != nil and status{"skills"}.getElems().len == 3,
+  check("expert loaded every bundled skill",
+        status{"skills"} != nil and status{"skills"}.getElems().len >= 3 and
+        $status["skills"] == $status["skills"] and
+        ($status["skills"]).contains("niffler-tools") and
+        ($status["skills"]).contains("niffler-harness"),
         $status)
   let v1 = status{"knowledgeVersion"}.getStr("")
 

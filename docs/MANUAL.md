@@ -94,7 +94,7 @@ A one-file index of every shipped capability (not a reference) is
 | `lsp` | Nim | optional | language-server seam: one `lsp` tool — `diagnostics` (compiler/lint errors without a test run), `documentSymbol` (file outline: every symbol with kind, name and one-based position), `workspaceSymbol` (repo-wide symbol search on the server's index — fuzzy `query`, cross-file results), `goToDefinition`, `findReferences`, `goToImplementation`, `hover`, `warmup` — plus `lsp_servers` (list the merged registry) and `lsp_registry` (`add`/`remove` an entry, approval-gated) — over any configured stdio language server (gopls, nimtortoise, typescript-language-server, pyright, rust-analyzer, clangd, bash-language-server, jdtls, intelephense, solargraph, csharp-ls by default). The registry is data (`$XDG_CONFIG_HOME/niffler-lsp/servers.json`): adding a language is a config entry or an `lsp_registry add` the agent can make itself — never code (AGENTS.md: language-agnostic core). On-demand tools |
 | `git` | Nim | optional | repo inspection: `git_status`/`git_diff`/`git_log`/`git_show`/`git_blame` over fixed argv (approval-free), plus `review_receipt` — a local diff-fingerprint write/check pair under `var/review-receipts/` for pre-push review handoff (never calls a model; check fails when the diff changed since the receipt). With the declared `git.mutations` setting on (the default) it also registers the approval-gated worktree/merge/commit verbs (`git_worktree`, `git_worktree_list`, `git_merge_preview`, `git_merge`, `git_commit`) — see [Worktrees](#worktrees). On-demand tools — the worker reaches them via `discover` + `invoke`, keeping the direct toolset small |
 | `agent` | Nim | optional | subagent sessions, nine tools: `agent_run`/`agent_spawn` (fresh or continued children, background jobs, durable settlement notices, adjudicated completion claims) plus `agent_status`/`agent_wait`/`agent_stop`/`agent_steer`/`agent_ask`/`agent_notices`/`agent_list` — see [Fabric and subagents](#fabric-and-subagents) |
-| `expert` | Nim | optional | advisory peer: follows one or more sessions concurrently, LLM-judged, turn-bound steer (see [Expert advisory peer](#expert-advisory-peer-expert)) |
+| `expert` | Nim | optional | advisory peer: follows one or more sessions concurrently, LLM-judged, turn-bound steer; its knowledge prefix carries every bundled skill, every component's description and tool list, and the installable plugin catalog (see [Expert advisory peer](#expert-advisory-peer-expert)) |
 | `jev` | Nim | optional | advisory discovery over a local decision model (docs/research/JEV-SPIKE.md): `jev_recommend {task, query, kind: "tools"|"skills"}` fetches a fresh shortlist via `core.discover`/`skill_list` and asks the configured System One backend which entry fits; `jev_suggest` takes a caller-supplied 1–24 candidate list, `jev_decide` asks raw typed (`noul`/`choice`/`score`) questions. All three are on-demand, read-effect and **advisory only** — they grant no permission, load no schemas/skills and invoke nothing; a backend outage is a fail-open result and the probability is uncalibrated. Local-only: `NIF_JEV_URL` must be a loopback `/v1/systemone` endpoint (no redirects). The backend (Von) is started by the `von` launcher or by hand — see [Advisory discovery (`jev`) and the Von launcher](#advisory-discovery-jev-and-the-von-launcher). Per-turn **shadow** observations are on by default (`NIF_JEV_SHADOW=0` opts out; `NIF_JEV_SHADOW_KIND`/`_SKILL_QUERY`/`_TOOL_QUERY` tune them) and land in store kind `jevshadow`, never in a conversation; an absent backend writes no record — one warning, then silent cooldowns |
 | `von` | Nim | **not in the manifest** | supervised launcher for the Von decision runtime behind `jev`: built by `make build` (`var/bin/von`), enabled by a persisted `core.spawn` record (`make von-up`; `make von-down`/`core.remove` disables), never autostarted. Starts `var/jev-venv/bin/von` as a kernel-cleaned child (`setpriv --pdeathsig`), adopts a Von already serving at the endpoint, and reports `starting`/`serving`/`absent`/`failed` through `von_status`. Missing venv = one warning and an honest `absent` status, re-checked on the idle seam (so `make install-jev` later is picked up) — never a crash loop. Env: `NIF_VON_BIN`, `NIF_VON_ARGS`, `NIF_VON_MODEL`, `NIF_VON_DEVICE`, `NIF_VON_HOST`, `NIF_VON_PORT`, `NIF_VON_POLL_MS`, `NIF_VON_BACKOFF_MAX_S` |
 | `fabric` | Nim | optional | programmable tool calling: the model writes a Nim program that orchestrates tools; only its `finish()` value enters the conversation (see [Fabric and subagents](#fabric-and-subagents)) |
@@ -5802,6 +5802,32 @@ best-effort: a gateway may ignore it.
 | `expert_unfollow {session_id?}` | With `session_id`: drop that follow. Without: drop all follows and discard their frames. |
 | `expert_reload` | Rebuild the knowledge prefix of every followed session from the live catalog (new cache epoch). |
 | `expert_status {session_id?}` | With `session_id`: that follow's frame, knowledge version, per-session counters (judgments, silences, steers, accepted, rejected, staleDrops, errors), the prefix diagnostics (`liveTools`, `skills`, `prefixChars`, `prefixBudgetTokens`) and judge token totals (`tokens {prompt, cached, completion}`). Without: followed targets plus lifetime diagnostics (the same counters and token totals, lifetime). |
+
+**Automatic following (`expert.follow`).** The peer can arm itself: the
+declared `expert.follow` domain (`expert_config`, `config_list`/`config_patch`)
+has `auto` (default `false`, also `NIF_EXPERT_AUTO=1`), `judgeModel` /
+`judgeProvider` (empty = the harness's active model/provider),
+`minToolCalls` (default 4), `maxFollows` (default 3) and `skipPrefixes`
+(default `bench-,test-`). With `auto` on, a conversation is followed only when
+it is a **root** conversation (no sessionmeta parent — subagents are skipped),
+already engaged (at least `minToolCalls` tool calls across at least two turns),
+not matched by `skipPrefixes`, not opted out by a human `expert_unfollow` (the
+opt-out is durable, store kind `expert-optout`), and under the `maxFollows`
+cap. Every follow/unfollow/steer emits `ev.expert.follow` /
+`ev.expert.unfollow` / `ev.expert.steer` (`{sessionId, auto, reason, …}`), so a
+client can show the peer kicked in — niffler-tui renders a header chip and
+an activity note for it.
+
+**Knowledge.** The prefix carries (bounded to 80 % of the judge's context, tool
+descriptions clipped first) the judgment policy, every **bundled** skill
+(`skills.skill_list {source: "bundled"}` then `skill_load`; a project/home
+skill shadowing a name is refused by source), an index of every available skill
+(any source) so the judge can recommend `skill_load`, the installed plugin
+packages and the installable plugin catalog (`plugin_search {}` — so a task in
+a known domain can be pointed at its package, e.g. niffler-orx for an ORX
+game), every component's own one-line description (`reg.publish description`,
+shown by `discover` and matched by its query), every visible tool's
+description, and the observed session's own exposure and allowlist.
 
 The component has no configuration of its own: no `NIF_*` variable changes how
 it follows or judges (`NIF_LOG_LEVEL` only decides whether its own
