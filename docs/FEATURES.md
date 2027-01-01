@@ -667,7 +667,9 @@ work lives in [PLAN.md](PLAN.md); proposals live in
 [research/](research/README.md).
 
 - Store-backed global settings with a `/settings` surface.
-- A generic stdio/NDJSON transport for plain scripts (pipewrap).
+- A generic stdio/NDJSON transport for plain scripts (pipewrap) — **decided
+  against** (issue #21): components are better carefully crafted. The one
+  supported envelope-only script is `examples/dialog/dialog.sh`.
 - Durable fabric/agent diagnostic traces.
 - Resource-scoped (rather than global) write exclusion in the fabric batch host.
 - Compilation-free JavaScript execution for TypeScript components.
