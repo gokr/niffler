@@ -865,6 +865,7 @@ Core 會監看一段會話使用了模型 context window 的多少，並以*極�
   過大的跨度。
 - `context_recall {mode: "exchange", ref: …}` 按呼叫 ID 配對本會話的工具呼叫和結果，最多查找相鄰的 12 則訊息。平行呼叫可用 `callId` 選擇。摘要有長度限制，可用傳回的參照讀取完整結果。
 - `context_recall {mode: "history"}` 由新到舊列出當前及此前最多八代檢查點，支援 `offset`（從 1 開始）和 `limit`。用 `full` 開啟參照。快照可能重疊，缺失時顯示 `available: false`。
+- `context_release {callIds?, refs?, reason?}` 記錄模型自己的偏好：哪些結果已不再需要。它本身不改變任何內容：執行器重新驗證每個 id（本會話的標準工具結果、在近期保護窗口之外、由非寫入工具產生），僅在下次縮減上下文時省略合格項，並發出帶 `released` 計數的 `reset:prune`。被省略的正文會註明原因、保留 `context_recall` 參照，標準原文不變。可用已宣告的 `core.releaseHints` 設定（`NIF_RELEASE_HINTS=0`）關閉這一層。
 - `context_status.reclaimable` 是上次警告時將過時和可重新取得的結果替換為簡短參照可節省的估算權杖數，並非即時值。請檢查 `sampledAt` 和 `generation`，缺失表示未知。
 - `context_recall {ref?, mode?, callId?, query?, session?, role?, offset?, limit?}` 是那些通知背後的解析器：`ref` 是一個 `{source, id}` 物件或其陣列（`source` 為 `canonical`、`spill` 或 `checkpoint`），`mode: full`
   （預設）以 `offset`/`limit` 分頁一份文件，受每份文件 256 KB 上限限制，`mode: match` 會 grep 一份文件的行——僅受 `limit` 行數限制，無位元組上限，因此一個符合某個巨大單行結果的查詢會完整回傳該行——而

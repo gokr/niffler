@@ -432,8 +432,8 @@ let coreConfigDeclaration* = %*{
   "title": "Core turn and context limits",
   "description": "Knobs core itself enforces: how much of the context window " &
     "images may occupy, how many times an empty completion is re-asked, and " &
-    "whether re-obtainable tool results may be elided. Values take effect on " &
-    "the next turn; no restart needed.",
+    "whether re-obtainable tool results may be elided, and whether the model's " &
+    "release hints are honored. Values take effect on the next turn; no restart needed.",
   "kind": coreSettingsKind, "id": coreSettingsId,
   "scope": "instance", "application": "next turn",
   "schema": {
@@ -449,7 +449,10 @@ let coreConfigDeclaration* = %*{
           "description": "An empty completion (no content, no tool calls) is not an answer; it is re-asked this many times before the turn fails. 0 fails immediately"}},
       "stubDerivable": {"type": "boolean", "default": true, "x-config": {
         "title": "Elide re-obtainable tool results",
-        "description": "Allow the context manager to stub tool results whose producing tool declares them re-obtainable (x-harness.derivable). Tier 1 (results a later write superseded) is unaffected"}}},
+        "description": "Allow the context manager to stub tool results whose producing tool declares them re-obtainable (x-harness.derivable). Tier 1 (results a later write superseded) is unaffected"}},
+      "releaseHints": {"type": "boolean", "default": true, "x-config": {
+        "title": "Honor model release hints",
+        "description": "Let the context manager act on the model's own release preferences (x-harness.releaseHints tool) when it reduces context. Off ignores them; the stale repair and the other tiers are unaffected"}}},
     "additionalProperties": false}}
 
 proc coreConfigOp*(ct: CoreTools, args: JsonNode): JsonNode =
@@ -461,7 +464,8 @@ proc coreConfigOp*(ct: CoreTools, args: JsonNode): JsonNode =
   of "get":
     var values = newJObject()
     if coreSettingsCache != nil:
-      for key in ["attachBudget", "emptyReplyRetries", "stubDerivable"]:
+      for key in ["attachBudget", "emptyReplyRetries", "stubDerivable",
+                  "releaseHints"]:
         if coreSettingsCache{key} != nil: values[key] = coreSettingsCache[key]
     return %*{"ok": true, "values": values, "rev": coreSettingsRev}
   of "patch":
@@ -469,7 +473,8 @@ proc coreConfigOp*(ct: CoreTools, args: JsonNode): JsonNode =
     if patch == nil or patch.kind != JObject:
       return %*{"ok": false, "error": "patch must be an object"}
     for key in patch.keys:
-      if key notin ["attachBudget", "emptyReplyRetries", "stubDerivable"]:
+      if key notin ["attachBudget", "emptyReplyRetries", "stubDerivable",
+                    "releaseHints"]:
         return %*{"ok": false, "error": "unknown core setting " & key}
     var next = if coreSettingsCache == nil: newJObject() else: coreSettingsCache.copy()
     for key, v in patch:
@@ -481,7 +486,7 @@ proc coreConfigOp*(ct: CoreTools, args: JsonNode): JsonNode =
         if key == "emptyReplyRetries" and
             (v.getInt(0) < 0 or v.getInt(0) > 10):
           return %*{"ok": false, "error": "emptyReplyRetries must be 0..10"}
-      of "stubDerivable":
+      of "stubDerivable", "releaseHints":
         if v.kind != JBool: return %*{"ok": false, "error": key & " must be a boolean"}
       else: discard
       next[key] = v

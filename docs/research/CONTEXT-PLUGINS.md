@@ -1,9 +1,9 @@
 # Long conversations: find the evidence, keep the working set small
 
-Design record. Items 1–3 shipped: exchange lookup, warning-time stub savings
-and bounded checkpoint history ([manual](../MANUAL.md#context-window)). Item 4
-(model-assisted release hints) and the discovery proposals below are designed
-but not implemented.
+Design record. Items 1–4 shipped: exchange lookup, warning-time stub savings,
+bounded checkpoint history ([manual](../MANUAL.md#context-window)) and
+model-assisted release hints (`context_release`, below). The discovery
+proposals at the end remain open.
 
 Baseline: Niffler `3c23c3c7`, billion-context
 `5c8061b8b`, magic-context `3417173f1`. This replaces the first ranking.
@@ -144,7 +144,7 @@ request fit the current model.
   threshold, history budget), `README.md`.
 
 
-## Item 4: model-assisted release hints (designed, not built)
+## Item 4: model-assisted release hints (shipped)
 
 Roadmap item 4 lets the model state what it no longer expects to need. The
 runner stays the only authority over the projection. Implemented as designed,

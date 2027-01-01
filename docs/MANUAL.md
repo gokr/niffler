@@ -1955,6 +1955,14 @@ separate replaceable component — [COMPACTION.md](COMPACTION.md)):
   controls page size). Open a returned ref with `mode: "full"`. These are
   overlapping snapshots, not separate chapters. Archiving is best effort;
   old or missing snapshots show `available: false`. Neither mode rewrites history.
+- `context_release {callIds?, refs?, reason?}` records the model's own
+  preference for results it no longer expects to need. It changes nothing on
+  its own: the runner re-validates each id (a canonical tool result of this
+  conversation, outside the recent window, from a non-write tool) and elides
+  qualified ones only at the next reduction, announced as `reset:prune` with a
+  `released` count. The elided body names the reason, keeps its
+  `context_recall` ref, and the canonical original is untouched. Disable the
+  tier with the declared `core.releaseHints` setting (`NIF_RELEASE_HINTS=0`).
 - At the context warning, `context_status.reclaimable` records the estimated
   net tokens saved by stubbing outdated and repeatable results, not all possible
   reductions. Check `sampledAt` and `generation`: this is a pre-reduction sample,

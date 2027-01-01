@@ -908,6 +908,7 @@ test-controls: build var/bin/test_t_controls var/bin/fixture-mock-llm ; $(TEST_L
 test-retry-unit: build var/bin/test_t_retry_unit ; $(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_retry_unit
 test-ctx-accounting: build var/bin/test_t_ctx_accounting ; $(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_ctx_accounting
 test-context-status: build var/bin/test_t_context_status ; $(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_context_status
+test-context-release: build var/bin/test_t_context_release var/bin/fixture-mock-llm ; $(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_context_release
 test-context-drains: build var/bin/test_t_context_drains ; $(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_context_drains
 test-toolpair-unit: build var/bin/test_t_toolpair_unit ; $(TEST_LOCK) env "NIF_REPO_ROOT=$(ROOT)" "NIF_ROOT=$(ROOT)" ./var/bin/test_t_toolpair_unit
 # Durable tool dispatch records (issue #143): a turn killed mid-dispatch leaves

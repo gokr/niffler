@@ -81,7 +81,7 @@ proc main() =
   check("the declaration names core as owner and core_config as its tool",
         coreDomain{"owner"}.getStr("") == "core" and
         coreDomain{"ownerAvailable"}.getBool(false), $coreDomain)
-  check("the domain reports its three knobs", coreDomain{"properties"}.getInt(0) == 3,
+  check("the domain reports its four knobs", coreDomain{"properties"}.getInt(0) == 4,
         $coreDomain)
   check("application timing is declared (never a silent default)",
         coreDomain{"application"}.getStr("") == "next turn", $coreDomain)
@@ -92,7 +92,8 @@ proc main() =
   check("the schema's defaults are reported",
         got{"defaults"}{"attachBudget"}.getInt(0) == 5000000 and
         got{"defaults"}{"emptyReplyRetries"}.getInt(0) == 2 and
-        got{"defaults"}{"stubDerivable"}.getBool(false) == true, $got)
+        got{"defaults"}{"stubDerivable"}.getBool(false) == true and
+        got{"defaults"}{"releaseHints"}.getBool(false) == true, $got)
   check("no explicit values are set yet",
         got{"values"} == nil or got{"values"}.len == 0, $got)
   let rev0 = got{"rev"}.getInt(0)

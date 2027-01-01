@@ -270,6 +270,9 @@ proc logRequest(estimate: int, rejected: bool, note: string,
                   "historyMarker": markerStart(messages, mockHistoryMarker) >= 0,
                   "historyMarkerIndex": markerStart(messages, mockHistoryMarker),
                   "elidedResults": countText(messages, "[tool result elided"),
+                  # Item 4: a stub whose reason is the model's own release.
+                  "releasedResults": countText(messages,
+                    "released as no longer needed"),
                   # Compaction-only facts: the summarizer is given an
                   # image-carrying row as elided TEXT (never pixels), and a
                   # chunked attempt carries the partial checkpoint it merges

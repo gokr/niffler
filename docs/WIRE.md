@@ -816,6 +816,8 @@ ev.session.<id>.context     # {sessionId, turnId?, reason, detail?, promptTokens
                        #   usedTokens, context, trimAt?, warning?, trimmed?,
                        #   bytesSaved?, pruned?, generation?, covered?,
                        #   beforeTokens?, afterTokens?} — one row per admission
+                       #   reset:prune may also carry `released` (how many of
+                       #   the elided results the model had released).
                        #   Optional warn:threshold.reclaimable (also the last sample
                        #   on context_status): {tokens, staleTokens, repeatableTokens,
                        #   results, estimated:true, sampledAt (Unix seconds), generation,
@@ -2252,6 +2254,18 @@ keys:
   so it opts in and an operator can revoke it per tool by removing the line.
   An elided result always keeps `role`, `tool_call_id` and `name` and carries
   a `context_recall` pointer, so pairing stays intact and nothing is lost.
+- `releaseHints`: `{"field": "refs", "callIds": "callIds"}` declares that this
+  tool lets the MODEL name earlier tool results it no longer expects to need
+  (`context_release` on `recall`; either key is optional). The runner reads the
+  named ids out of the projection's canonical tool calls when it reduces
+  context — no store kind, so the hint survives a restart and disappears once
+  compaction absorbs the messages that carried it. A hint is a PREFERENCE the
+  runner re-validates: only a canonical tool result of this conversation,
+  outside the recent-protection window, produced by a non-write tool, and
+  strictly reducing qualifies. Entries named through `callIds` are matched
+  against each result's `tool_call_id`. Honored at the same admission moment
+  as the stale repair, announced as `reset:prune` with a `released` count, and
+  disabled by the declared `core.releaseHints` setting (`NIF_RELEASE_HINTS=0`).
 - `replay`: `"safe"` declares that issuing the SAME call twice is harmless, and
   it is the only value that means anything — absent, unknown or an unregistered
   tool is `never`. It answers a question `effect` and `derivable` do not:

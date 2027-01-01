@@ -399,6 +399,174 @@ proc main() =
           msgs[3]{"content"}.getStr("").startsWith(stubTag),
           "saved=" & $saved & " content=" & msgs[3]{"content"}.getStr("")[0 .. 60])
 
+  # --- item 4: model release hints (a preference, re-validated) ------------
+  block releasedTier:
+    proc schemaFor(tool: string): JsonNode =
+      case tool
+      of "read": %*{"x-harness": {"effect": "read",
+                                   "workspace": {"pathFields": ["path"]}}}
+      of "ctx_release": %*{"x-harness": {"effect": "read",
+                                          "releaseHints": {"field": "refs"}}}
+      of "edit": %*{"x-harness": {"effect": "write",
+                                  "writes": {"paths": ["path"]}}}
+      else: %*{"x-harness": {"effect": "write"}}
+    var cat = Catalog(components: initTable[string, ComponentReg](),
+                      toolIndex: initTable[string, string]())
+    for tool in ["read", "edit", "ctx_release"]:
+      let owner = if tool == "ctx_release": "recall"
+                  elif tool == "edit": "edit" else: "edit"
+      cat.toolIndex[tool] = owner
+      if owner notin cat.components:
+        cat.components[owner] = ComponentReg(name: owner)
+      cat.components[owner].tools.add(
+        ToolReg(name: tool, component: owner, schema: schemaFor(tool)))
+    let body = repeat("y", 4000)
+    # Message order (index -> id): 0 system, 1 user, 2 assistant call h1,
+    # 3 tool h1, 4 assistant call h2, 5 tool h2, 6 assistant call h3
+    # (ctx_release naming 3, 5, 9 and a stranger), 7 tool h3, 8 user filler,
+    # 9 assistant done, 10 user tail, 11 assistant done.
+    var msgs = @[
+      %*{"role": "system", "content": "sys"},
+      %*{"role": "user", "content": "turn one"},
+      %*{"role": "assistant", "content": "",
+         "tool_calls": [%*{"id": "h1", "type": "function",
+                           "function": {"name": "read",
+                                        "arguments": "{\"path\": \"a.nim\"}"}}]},
+      %*{"role": "tool", "tool_call_id": "h1", "name": "read", "content": body},
+      %*{"role": "assistant", "content": "",
+         "tool_calls": [%*{"id": "h2", "type": "function",
+                           "function": {"name": "read",
+                                        "arguments": "{\"path\": \"b.nim\"}"}}]},
+      %*{"role": "tool", "tool_call_id": "h2", "name": "read", "content": body},
+      %*{"role": "assistant", "content": "",
+         "tool_calls": [%*{"id": "h3", "type": "function",
+                           "function": {"name": "ctx_release",
+                                        "arguments":
+                                          "{\"refs\": [\"r:000003\", \"r:000005\", \"r:000009\", \"r:000099\"]}"}}]},
+      %*{"role": "tool", "tool_call_id": "h3", "name": "ctx_release",
+         "content": "recorded"},
+      %*{"role": "user", "content": "filler"},
+      %*{"role": "assistant", "content": "done"},
+      %*{"role": "user", "content": "tail"},
+      %*{"role": "assistant", "content": "done"},
+    ]
+    proc persist(): Persister =
+      result = persisterForCatalog(cat)
+      result.nodes = @[CtxNode(source: nsSystem, projectionIndex: 0)]
+      for i in 1 ..< 12:
+        result.nodes.add(CtxNode(source: nsCanonical,
+                                 id: "r:" & align($i, 6, '0'),
+                                 canonicalSeq: i, projectionIndex: i))
+    var plain = msgs
+    var p0 = persist()
+    check("plain prune does not act on a model release hint",
+          p0.stubResults(plain, smStale) == 0)
+    var m = msgs
+    var p1 = persist()
+    let beforeTokens = estimateTokens(m)
+    let est = reclaimable(p1, m, smReleased)
+    check("the estimate reports the released tier separately and does not mutate",
+          est{"releasedTokens"}.getInt(0) > 0 and
+          est{"staleTokens"}.getInt(0) == 0 and $m == $msgs, $est)
+    let freed = p1.stubResults(m, smReleased)
+    check("a released result is elided with the released reason in the stub",
+          m[3]{"content"}.getStr("").startsWith(stubTag) and
+          m[3]{"content"}.getStr("").contains("released as no longer needed") and
+          freed > 0, m[3]{"content"}.getStr(""))
+    check("a released result keeps the recall ref and the tool identity",
+          m[3]{"content"}.getStr("").contains("r:000003") and
+          m[3]{"tool_call_id"}.getStr("") == "h1" and
+          m[3]{"name"}.getStr("") == "read")
+    check("the released kind is recorded for replay",
+          p1.prunes.len == 2 and p1.prunes[0].kind == skReleased and
+          p1.prunes[0].full, $p1.prunes)
+    check("release estimate equals the actual net saving",
+          est{"releasedTokens"}.getInt(0) == beforeTokens - estimateTokens(m))
+    check("a released id naming a non-tool message or a stranger is skipped",
+          p1.prunes.len == 2 and m[9]{"content"}.getStr("") == "done")
+    check("releasing twice is a no-op", p1.stubResults(m, smReleased) == 0)
+    # A hint for a result inside the protected tail is still kept: the model's
+    # preference never overrides the recency protection.
+    var tail = @[
+      %*{"role": "system", "content": "sys"},
+      %*{"role": "user", "content": "read it"},
+      %*{"role": "assistant", "content": "",
+         "tool_calls": [%*{"id": "h1", "type": "function",
+                           "function": {"name": "ctx_release",
+                                        "arguments": "{\"refs\": [\"r:000005\"]}"}}]},
+      %*{"role": "tool", "tool_call_id": "h1", "name": "ctx_release",
+         "content": "recorded"},
+      %*{"role": "assistant", "content": "",
+         "tool_calls": [%*{"id": "h2", "type": "function",
+                           "function": {"name": "read",
+                                        "arguments": "{\"path\": \"a.nim\"}"}}]},
+      %*{"role": "tool", "tool_call_id": "h2", "name": "read", "content": body},
+    ]
+    var p2 = persisterForCatalog(cat)
+    p2.nodes = @[CtxNode(source: nsSystem, projectionIndex: 0)]
+    for i in 1 ..< tail.len:
+      p2.nodes.add(CtxNode(source: nsCanonical,
+                           id: "r:" & align($i, 6, '0'),
+                           canonicalSeq: i, projectionIndex: i))
+    check("a released result inside the protected tail is kept",
+          p2.stubResults(tail, smReleased) == 0 and
+          tail[5]{"content"}.getStr("") == body)
+    # The handle the MODEL sees is the tool_call_id, not a canonical id: a
+    # hint naming call ids must work the same way.
+    var byCall = @[
+      %*{"role": "system", "content": "sys"},
+      %*{"role": "user", "content": "turn one"},
+      %*{"role": "assistant", "content": "",
+         "tool_calls": [%*{"id": "call-1", "type": "function",
+                           "function": {"name": "read",
+                                        "arguments": "{\"path\": \"a.nim\"}"}}]},
+      %*{"role": "tool", "tool_call_id": "call-1", "name": "read", "content": body},
+      %*{"role": "assistant", "content": "",
+         "tool_calls": [%*{"id": "h3", "type": "function",
+                           "function": {"name": "ctx_release",
+                                        "arguments": "{\"refs\": [\"call-1\"]}"}}]},
+      %*{"role": "tool", "tool_call_id": "h3", "name": "ctx_release",
+         "content": "recorded"},
+      %*{"role": "user", "content": "filler"},
+      %*{"role": "assistant", "content": "done"},
+      %*{"role": "user", "content": "tail"},
+      %*{"role": "assistant", "content": "done"},
+    ]
+    var p4 = persisterForCatalog(cat)
+    p4.nodes = @[CtxNode(source: nsSystem, projectionIndex: 0)]
+    for i in 1 ..< byCall.len:
+      p4.nodes.add(CtxNode(source: nsCanonical,
+                           id: "r:" & align($i, 6, '0'),
+                           canonicalSeq: i, projectionIndex: i))
+    let freed4 = p4.stubResults(byCall, smReleased)
+    check("a hint naming a tool_call_id releases that result",
+          byCall[3]{"content"}.getStr("").startsWith(stubTag) and
+          byCall[3]{"content"}.getStr("").contains("released as no longer needed") and
+          p4.prunes.len == 1 and p4.prunes[0].kind == skReleased and
+          freed4 > 0, $p4.prunes & " freed=" & $freed4)
+
+    # The projection record stores the kind for a non-stale stub, and the
+    # replay compares byte counts against the SAME kind — so a lost or
+    # mis-parsed kind is a loud recovery refusal, never a silent rewrite.
+    check("stub kinds round-trip through their record spelling",
+          parseStubKind(stubKindText(skReleased)) == skReleased and
+          parseStubKind(stubKindText(skDerivable)) == skDerivable and
+          parseStubKind(stubKindText(skStale)) == skStale and
+          parseStubKind("") == skStale)
+    check("a different kind renders a different stub body (drift is caught)",
+          stubBody("r:000003", "read", skStale).len !=
+            stubBody("r:000003", "read", skReleased).len)
+    check("the declared kill switch downgrades admission to the stale repair",
+          block:
+            putEnv("NIF_RELEASE_HINTS", "0")
+            let off = admissionStubMode() == smStale
+            delEnv("NIF_RELEASE_HINTS")
+            off and admissionStubMode() == smReleased)
+    let relBody = stubBody("r:000003", "read", skReleased)
+    check("the elided body IS the released stub",
+          m[3]{"content"}.getStr("") == relBody and
+          not relBody.contains("superseded"))
+
   # --- §6.3 tier 2: declared derivable results ----------------------------
   # The destructive tier: a non-stale result may be elided only (a) when the
   # tool DECLARED it derivable and (b) at the trim line, never at the ordinary

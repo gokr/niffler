@@ -161,6 +161,13 @@ proc formatToolsForLlm(tools: JsonNode): JsonNode =
       }
     })
 
+type StubKind* = enum
+  ## Why a whole tool result was elided. The stub body names the reason, so
+  ## the kind is part of the byte-identical replay (PruneRec.kind).
+  skStale      ## a later write superseded the read: a REPAIR, not a trade
+  skDerivable  ## the producing tool declares the result re-obtainable
+  skReleased   ## the MODEL said it no longer expects to need this result
+
 type
   NodeSource* = enum
     ## What a context node stands in for (docs/research/COMPACTION.md §4.2).
@@ -196,6 +203,9 @@ type
                          ## edit — the classification (`stale`) depends on the
                          ## projection's contents, so it cannot be re-derived
                          ## positionally the way the reasoning tombstone is.
+    kind*: StubKind      ## why it was elided (the stub TEXT names the reason,
+                         ## so a restart must replay the SAME kind to stay
+                         ## byte-identical); only meaningful when `full`.
 
   Persister* = object
     ct: CoreTools
@@ -1490,16 +1500,21 @@ proc derivableOf*(schema: JsonNode): bool =
   ## tool by removing one line from that component.
   schema != nil and schema{"x-harness"}{"derivable"}.getBool(false)
 
-proc stubBody*(id, toolName: string): string =
+proc stubBody*(id, toolName: string, kind = skStale): string =
   ## The whole body a stubbed result leaves behind. Deterministic from the node
-  ## id and tool name alone, so a restart reproduces it byte-identically.
+  ## id, tool name and KIND alone, so a restart reproduces it byte-identically.
+  let why =
+    case kind
+    of skStale: "superseded by a later write to the same path; "
+    of skDerivable: "the tool declares it re-obtainable; "
+    of skReleased: "released as no longer needed; "
   result = stubTag & ": " & toolName &
-    (if toolName.len > 0: " output" else: "output") &
-    " superseded by a later write to the same path; recall with " &
-    "context_recall {\"ref\": {\"source\": \"canonical\", \"id\": \"" &
+    (if toolName.len > 0: " output" else: "output") & " " & why &
+    "recall with context_recall {\"ref\": {\"source\": \"canonical\", \"id\": \"" &
     id & "\"}}]"
 
-proc applyStub(p: Persister, messages: var seq[JsonNode], i: int): int =
+proc applyStub(p: Persister, messages: var seq[JsonNode], i: int,
+               kind = skStale): int =
   ## Replace one tool result's whole body with its stub. Role, `tool_call_id`,
   ## `name` and every machine field stay exactly as prune leaves them, so
   ## tool-call pairing and the ledger are untouched.
@@ -1509,7 +1524,7 @@ proc applyStub(p: Persister, messages: var seq[JsonNode], i: int): int =
   let before = toolBody(m)
   if before.bytes == 0 or before.text.startsWith(stubTag): return 0
   let body = stubBody(if i < p.nodes.len: p.nodes[i].id else: "",
-                      m{"name"}.getStr(""))
+                      m{"name"}.getStr(""), kind)
   if body.len >= before.bytes: return 0
   messages[i]["content"] = %body
   # A stubbed result takes its pixels with it, refs and all: leaving the refs
@@ -1539,6 +1554,46 @@ proc derivableStubEnabled*(): bool =
   ## or the historical `NIF_STUB_DERIVABLE=0` spelling.
   coreSettingBool("stubDerivable", "NIF_STUB_DERIVABLE", true)
 
+proc stubKindText*(kind: StubKind): string =
+  case kind
+  of skStale: "stale"
+  of skDerivable: "derivable"
+  of skReleased: "released"
+
+proc parseStubKind*(s: string): StubKind =
+  case s
+  of "derivable": skDerivable
+  of "released": skReleased
+  else: skStale
+
+proc releaseHintsField*(schema: JsonNode): string =
+  ## The argument field carrying message ids when this tool's schema declares
+  ## `x-harness.releaseHints`; "" when it does not. Core names no tool: the
+  ## capability rides the schema, the same way `derivable` and `writes` do.
+  ## `{"field": "refs"}` names it; `true` takes the default field name.
+  if schema == nil: return ""
+  let v = schema{"x-harness"}{"releaseHints"}
+  if v == nil or v.kind == JNull: return ""
+  if v.kind == JBool:
+    return (if v.getBool(false): "refs" else: "")
+  if v.kind == JObject:
+    return v{"field"}.getStr("refs")
+  ""
+
+proc releaseHintsCallsField*(schema: JsonNode): string =
+  ## The argument field carrying tool_call_ids, when the schema declares one
+  ## (`x-harness.releaseHints.callIds`). "" when it does not.
+  if schema == nil: return ""
+  let v = schema{"x-harness"}{"releaseHints"}
+  if v == nil or v.kind != JObject: return ""
+  v{"callIds"}.getStr("")
+
+proc releaseHintsEnabled*(): bool =
+  ## Kill switch for the model-released tier (and the tool that records it):
+  ## an operator who wants the deterministic ladder only. Declared setting
+  ## `core.releaseHints` (0) or the historical `NIF_RELEASE_HINTS=0` spelling.
+  coreSettingBool("releaseHints", "NIF_RELEASE_HINTS", true)
+
 const stubProtectRecent* = 4
   ## Messages at the very end of the projection the stub rung never touches:
   ## the immediate working set (a tool call and its result). It is deliberately
@@ -1552,10 +1607,17 @@ const stubProtectRecent* = 4
 type StubMode* = enum
   smNone      ## ordinary prune only: no tier beyond the stale repair
   smStale     ## tier 1: only results a LATER write superseded
-  smDerivable ## tier 2: also results whose producer declares them derivable
+  smReleased  ## tier 1 + results the MODEL released as no longer needed
+  smDerivable ## tier 1 + released + results whose producer declares them derivable
+
+proc admissionStubMode*(): StubMode =
+  ## The mode the ordinary reduction moment runs: stale repair + the model's
+  ## own release hints when that tier is enabled. Deliberately NOT derivable:
+  ## those are taken only at the trim line, after a compactor had its turn.
+  if releaseHintsEnabled(): smReleased else: smStale
 
 iterator stubCandidates(p: Persister, messages: seq[JsonNode],
-                        mode: StubMode): tuple[index: int, stale: bool] =
+                        mode: StubMode): tuple[index: int, kind: StubKind] =
   ## §6.3 the stub rung, in two tiers, idempotent.
   ##
   ## Tier 1 (`smStale`): elide a result whose declared path a LATER
@@ -1584,6 +1646,46 @@ iterator stubCandidates(p: Persister, messages: seq[JsonNode],
   # The turn being worked is protected: read → edit → re-read is the active
   # working set, and stubbing inside it would force an immediate re-read.
   let protectFrom = messages.len - stubProtectRecent
+  # Model release hints: derived from the projection's own canonical tool
+  # calls (no store kind, survives a restart, disappears once compaction
+  # absorbs the messages that carried them). A hint is a PREFERENCE — every
+  # id is re-validated below like any other candidate.
+  var released = initHashSet[string]()
+  if mode in {smReleased, smDerivable} and p.ct.cat != nil:
+    for i in 0 ..< min(p.nodes.len, messages.len):
+      if p.nodes[i].source != nsCanonical: continue
+      let calls = messages[i]{"tool_calls"}
+      if calls == nil or calls.kind != JArray: continue
+      for tc in calls:
+        let name = tc{"function"}{"name"}.getStr("")
+        if name.len == 0: continue
+        let schema = p.ct.cat.toolSchema(name)
+        let field = releaseHintsField(schema)
+        if field.len == 0: continue
+        var args: JsonNode
+        try: args = parseJson(tc{"function"}{"arguments"}.getStr("[BAD]"))
+        except CatchableError: continue
+        # Each entry may be a canonical message id, a {source, id} ref, or a
+        # tool_call_id — the handle the MODEL actually sees in its own history
+        # (canonical message ids never appear in a prompt). All three are
+        # matched below as plain membership tests.
+        let refs = args{field}
+        if refs != nil and refs.kind == JArray:
+          for r in refs:
+            var id = ""
+            var source = "canonical"
+            if r.kind == JString: id = r.getStr("")
+            elif r.kind == JObject:
+              id = r{"id"}.getStr("")
+              source = r{"source"}.getStr("canonical")
+            if id.len > 0 and source == "canonical": released.incl id
+        let callsKey = releaseHintsCallsField(schema)
+        if callsKey.len > 0:
+          let ids = args{callsKey}
+          if ids != nil and ids.kind == JArray:
+            for r in ids:
+              if r.kind == JString and r.getStr("").len > 0:
+                released.incl r.getStr("")
   var callIndex = initTable[string, int]()
   for i in 0 ..< min(p.nodes.len, messages.len):
     if p.nodes[i].source != nsCanonical: continue
@@ -1636,37 +1738,45 @@ iterator stubCandidates(p: Persister, messages: seq[JsonNode],
       var stale = false
       for path in declaredPathValues(schema, args):
         if lastWrite.getOrDefault(path, -1) > i: stale = true; break
-      if not (stale or (mode == smDerivable and declared)): continue
-      yield (i, stale)
+      let isReleased = p.nodes[i].id in released or
+                       m{"tool_call_id"}.getStr("") in released
+      if not (stale or isReleased or (mode == smDerivable and declared)): continue
+      let kind = if stale: skStale
+                 elif isReleased: skReleased
+                 else: skDerivable
+      yield (i, kind)
       break
 
 proc stubResults*(p: var Persister, messages: var seq[JsonNode],
                   mode = smStale, live = true): int =
   ## Return measured bytes freed; reload need not record the same edits twice.
-  for (i, _) in stubCandidates(p, messages, mode):
+  for (i, kind) in stubCandidates(p, messages, mode):
     let before = toolBody(messages[i]).bytes
-    let freed = applyStub(p, messages, i)
+    let freed = applyStub(p, messages, i, kind)
     if freed > 0 and live:
       p.prunes.add(PruneRec(id: p.nodes[i].id, bytesBefore: before,
-                            bytesAfter: before - freed, full: true))
+                            bytesAfter: before - freed, full: true, kind: kind))
     result += freed
 
 proc reclaimable*(p: Persister, messages: seq[JsonNode],
                   mode: StubMode): JsonNode =
   ## Net stub savings only. Price each result once, including image parts,
   ## against the exact replacement; never mutate nodes or read the store.
-  var staleTokens, repeatableTokens, count: int
-  for (i, stale) in stubCandidates(p, messages, mode):
+  var staleTokens, releasedTokens, repeatableTokens, count: int
+  for (i, kind) in stubCandidates(p, messages, mode):
     let msg = messages[i]
-    let stub = stubBody(p.nodes[i].id, msg{"name"}.getStr)
+    let stub = stubBody(p.nodes[i].id, msg{"name"}.getStr, kind)
     if stub.len >= toolBody(msg).bytes: continue
     let saved = max(0, contentTokens(msg) - contentTokens(%*{"content": stub}))
     if saved <= 0: continue
     inc count
-    if stale: staleTokens += saved
-    else: repeatableTokens += saved
-  %*{"staleTokens": staleTokens, "repeatableTokens": repeatableTokens,
-     "tokens": staleTokens + repeatableTokens, "results": count,
+    case kind
+    of skStale: staleTokens += saved
+    of skReleased: releasedTokens += saved
+    of skDerivable: repeatableTokens += saved
+  %*{"staleTokens": staleTokens, "releasedTokens": releasedTokens,
+     "repeatableTokens": repeatableTokens,
+     "tokens": staleTokens + releasedTokens + repeatableTokens, "results": count,
      "estimated": true, "generation": p.generation, "canonicalHigh": p.canonicalHigh,
      "sampledAt": epochTime()}
 
@@ -1865,7 +1975,7 @@ proc runFallbackLadder*(p: var Persister, messages: var seq[JsonNode],
   var used = estimateTokens(messages) + toolTokens + p.calib
   if used <= target: return true
   # 1. prune — cheapest first: no history is lost, only bulk
-  let saved = p.pruneContext(messages)
+  let saved = p.pruneContext(messages, admissionStubMode())
   if saved > 0:
     if onEvent != nil:
       onEvent("context", %*{"sessionId": p.convId, "turnId": turnId,
@@ -1936,7 +2046,8 @@ proc checkContext*(p: var Persister, messages: var seq[JsonNode],
   if used0 >= warnAt and not p.ctxWarned:
     p.ctxWarned = true
     let sample = reclaimable(p, messages,
-      if derivableStubEnabled(): smDerivable else: smStale)
+      if derivableStubEnabled(): smDerivable
+      elif releaseHintsEnabled(): smReleased else: smStale)
     if p.convId.len > 0 and p.ct.nc.conn != nil:
       p.ct.updateConversationHeader(p.convId, %*{"reclaimable": sample})
     echo "core: WARNING context at " & $pct & "% — will compact/trim at " &
@@ -1956,11 +2067,17 @@ proc checkContext*(p: var Persister, messages: var seq[JsonNode],
     # room the compactor needs, and a committed checkpoint keeps the whole span
     # (tool results included) instead of eliding it. It runs in runTrimRung,
     # after the compactor has had its chance and only when turns are next.
-    let saved = p.pruneContext(messages, smStale)
+    let beforePrunes = p.prunes.len
+    let saved = p.pruneContext(messages, admissionStubMode())
+    var released = 0
+    for k in beforePrunes ..< p.prunes.len:
+      if p.prunes[k].kind == skReleased: inc released
     if saved > 0 and onEvent != nil:
-      onEvent("context", %*{"sessionId": p.convId, "turnId": turnId,
-                            "reason": "reset:prune", "bytesSaved": saved,
-                            "pruned": p.prunes.len})
+      var frame = %*{"sessionId": p.convId, "turnId": turnId,
+                     "reason": "reset:prune", "bytesSaved": saved,
+                     "pruned": p.prunes.len}
+      if released > 0: frame["released"] = %released
+      onEvent("context", frame)
     used = measured(toolTokens)
   let target = p.contextTarget()
   if used <= target: return ""
@@ -3950,10 +4067,12 @@ proc attemptCompaction*(ct: CoreTools, p: var Persister,
               "\"source\": \"spill\""):
           refSource = "spill"
           break
-      pruneJson.add(%*{"ref": {"source": refSource, "id": pr.id},
-                       "bytesBefore": pr.bytesBefore,
-                       "bytesAfter": pr.bytesAfter,
-                       "full": pr.full})
+      var entry = %*{"ref": {"source": refSource, "id": pr.id},
+                     "bytesBefore": pr.bytesBefore,
+                     "bytesAfter": pr.bytesAfter,
+                     "full": pr.full}
+      if pr.full and pr.kind != skStale: entry["kind"] = %stubKindText(pr.kind)
+      pruneJson.add(entry)
   let record = buildProjectionRecord(newGeneration, p.canonicalHigh,
     checked.checkpoint, recordFrom, recordTo, retained, pruneJson,
     %*{"promptTokensBefore": estimateTokens(messages),
@@ -4815,7 +4934,7 @@ proc runTurn*(ct: CoreTools, p: var Persister, messages: var seq[JsonNode],
           # ends terminal — never resend what was refused unchanged.
           if p.ctxSize <= 0:
             let before = estimateTokens(messages) + toolTokens
-            discard p.pruneContext(messages)
+            discard p.pruneContext(messages, admissionStubMode())
             discard p.trimTurns(messages, 1)
             if estimateTokens(messages) + toolTokens >= before:
               writeContextReceipt(p, requestId, "context-overflow", "terminal",
@@ -7139,7 +7258,8 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
             id: pr{"ref"}{"id"}.getStr(pr{"id"}.getStr("")),
             bytesBefore: pr{"bytesBefore"}.getInt(0),
             bytesAfter: pr{"bytesAfter"}.getInt(0),
-            full: pr{"full"}.getBool(false))
+            full: pr{"full"}.getBool(false),
+            kind: parseStubKind(pr{"kind"}.getStr("")))
           var inProjection = false
           if trimThrough > 0 and canonicalSeqOf(rec.id) > 0 and
               canonicalSeqOf(rec.id) <= trimThrough:
@@ -7156,7 +7276,7 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
               return %*{"error": "context-recovery-required: projection prune ref is not in the rebuilt projection: " & rec.id}
             let body = toolBody(providerMessage(storedMsg))
             if body.bytes != rec.bytesBefore or
-                stubBody(rec.id, storedMsg{"name"}.getStr("")).len !=
+                stubBody(rec.id, storedMsg{"name"}.getStr(""), rec.kind).len !=
                   rec.bytesAfter:
               return %*{"error": "context-recovery-required: projection prune ref cannot be reproduced: " & rec.id}
             discard
@@ -7186,7 +7306,8 @@ proc handleSessionCall*(ct: CoreTools, inputArgs: JsonNode,
           # the recorded byte count would report drift on a conversation that
           # is perfectly intact and wedge it on resume.
           let before = toolBody(entry.messages[idx])
-          let body = stubBody(pr.id, entry.messages[idx]{"name"}.getStr(""))
+          let body = stubBody(pr.id, entry.messages[idx]{"name"}.getStr(""),
+                              pr.kind)
           if before.bytes != pr.bytesBefore or body.len != pr.bytesAfter:
             return %*{"error": "context-recovery-required: projection stub ref cannot be reproduced: " & pr.id}
           entry.messages[idx]["content"] = %body

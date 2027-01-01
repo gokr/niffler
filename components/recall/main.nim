@@ -523,6 +523,89 @@ proc main() =
       except CatchableError as e:
         return errResult("context_recall: " & e.msg, "unresolvable"))
 
+  # The model's own statement that a result is no longer needed. Its reply is
+  # ordinary appended history; the runner reads the hints back out of the
+  # projection's canonical tool calls when it reduces context (no store kind,
+  # survives a restart). A preference, never an instruction: the runner
+  # re-validates every id before eliding anything.
+  let releaseSchema = toolSchema(%*{
+    "callIds": {"type": "array", "items": {"type": "string"},
+      "description": "The tool_call_id of each tool result you no longer expect to need — the id in the tool_call you issued (the same id the result carries back)."},
+    "refs": {"type": "array", "items": {"oneOf": [
+        {"type": "string"}, {"type": "object"}]},
+      "description": "Alternative handle: canonical message ids or {source: \"canonical\", id} refs, for callers that hold them directly. Either field may be used; the runner accepts any result these name."},
+    "reason": {"type": "string", "description": "Optional short note on why they are no longer needed"},
+    "session": {"type": "string", "description": "Direct bus callers only: the conversation id (a session call has it injected)"}
+  }, required = @[],
+  description = "Tell the context manager which earlier tool results you no longer expect to need, so it may elide them when the context window fills. Name them by the tool_call_id of the call you issued (callIds). This records a PREFERENCE and changes nothing now: results stay in your context until the runner reduces it, and the original content stays recoverable through context_recall. Use it when you have extracted what you need from a large output and will not read it again — do not release your own reasoning or anything you still rely on.")
+  releaseSchema["x-harness"] = %*{"onDemand": true, "sessionId": true,
+    "timeoutMs": 10_000, "effect": "read",
+    "releaseHints": {"field": "refs", "callIds": "callIds"}}
+
+  discard comp.tool("context_release", releaseSchema,
+    proc(c: Component, args: JsonNode): JsonNode =
+      let injected = args{"__session"}{"session"}.getStr("")
+      let explicit = args{"session"}.getStr("")
+      if injected.len > 0 and explicit.len > 0 and explicit != injected:
+        return errResult("context_release: session must be this conversation", "forbidden")
+      let conv = if injected.len > 0: injected else: explicit
+      if conv.len == 0:
+        return errResult("context_release needs a live conversation", "forbidden")
+      let refsArg = args{"refs"}
+      let callsArg = args{"callIds"}
+      var entries: seq[JsonNode] = @[]
+      if refsArg != nil and refsArg.kind == JArray:
+        for r in refsArg: entries.add r
+      if callsArg != nil and callsArg.kind == JArray:
+        for r in callsArg:
+          if r.kind != JString or r.getStr("").len == 0:
+            return errResult("callIds must be non-empty strings", "bad-request")
+          entries.add %*{"id": r.getStr(""), "call": true}
+      if refsArg != nil and refsArg.kind != JArray:
+        return errResult("refs must be an array of canonical ids or refs", "bad-request")
+      if callsArg != nil and callsArg.kind != JArray:
+        return errResult("callIds must be an array of strings", "bad-request")
+      if entries.len == 0 or entries.len > 64:
+        return errResult("name 1..64 results via callIds and/or refs", "bad-request")
+      let prefix = conv & ":"
+      var accepted = newJArray()
+      var acceptedIds = initHashSet[string]()
+      var refused = newJArray()
+      for r in entries:
+        if r.kind == JObject and r{"call"}.getBool(false):
+          # A tool_call_id cannot be looked up by key; the runner resolves it
+          # against the projection's own tool calls when it reduces context.
+          let id = r{"id"}.getStr("")
+          if id in acceptedIds: continue
+          acceptedIds.incl id
+          accepted.add(%id)
+          continue
+        var id = ""
+        var source = "canonical"
+        if r.kind == JString: id = r.getStr("")
+        elif r.kind == JObject:
+          id = r{"id"}.getStr("")
+          source = r{"source"}.getStr("canonical")
+        else:
+          refused.add(%*{"id": "", "reason": "not a string or ref"}); continue
+        if source != "canonical":
+          refused.add(%*{"id": id, "reason": "only canonical message ids"}); continue
+        if not id.startsWith(prefix):
+          refused.add(%*{"id": id, "reason": "not a message in this conversation"}); continue
+        var msg: JsonNode
+        try: msg = c.storeGet("message", id).value
+        except StoreNotFoundError: msg = nil
+        if msg == nil or msg.kind != JObject:
+          refused.add(%*{"id": id, "reason": "unknown message"}); continue
+        if msg{"role"}.getStr("") != "tool":
+          refused.add(%*{"id": id, "reason": "only tool results can be released"}); continue
+        if id in acceptedIds: continue
+        acceptedIds.incl id
+        accepted.add(%id)
+      okResult(%*{"accepted": accepted, "refused": refused,
+        "note": "preferences recorded; results are elided only when context is reduced and still qualify (tool result, outside the most recent messages)",
+        "applies": "the next context reduction"}))
+
   comp.run()
 
 when isMainModule:

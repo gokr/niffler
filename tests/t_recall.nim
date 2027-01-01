@@ -96,6 +96,25 @@ proc main() =
         "the notices tell the model to call it; hidden makes that impossible — " & hsText)
   check("context_recall declares sessionId (the runner injects the conversation)",
         hs != nil and hs{"sessionId"}.getBool(false), hsText)
+  # context_release: the model's side of the release tier. It must be
+  # reachable (onDemand, not hidden) and must CARRY the declaration the runner
+  # keys on (x-harness.releaseHints: {field}), or the tier is dead code.
+  var rs: JsonNode
+  if reg != nil:
+    let tools = reg{"tools"}
+    if tools != nil and tools.kind == JArray:
+      for t in tools:
+        if t{"name"}.getStr("") == "context_release":
+          rs = t{"schema"}{"x-harness"}
+  check("context_release is registered and reachable", rs != nil,
+        if reg == nil: "no recall announcement" else: $reg)
+  check("context_release declares releaseHints and is not hidden",
+        rs != nil and rs{"hidden"} == nil and
+        rs{"onDemand"}.getBool(false) and
+        rs{"releaseHints"}{"field"}.getStr("") == "refs" and
+        rs{"releaseHints"}{"callIds"}.getStr("") == "callIds",
+        if rs == nil: "missing" else: $rs)
+
   # --- seed a conversation whose middle stands in for dropped messages -------
   const conv = "conv-recalltest"
   let seeded = [
@@ -263,6 +282,22 @@ proc main() =
   check("an unresolvable ref fails loudly, not silently empty",
         not badRef{"ok"}.getBool(true) and "not found" in badRef{"error"}.getStr(""),
         $badRef)
+
+  block releaseTool:
+    let rel = call(nc, "recall", "context_release", %*{"session": conv,
+      "refs": [%*{"source": "canonical", "id": conv & ":000003"},
+               conv & ":000001", "other:000003", conv & ":999999"],
+      "callIds": ["call-abc"]}, 10_000)
+    check("context_release accepts a canonical tool result and callIds, refuses the rest",
+          rel{"ok"}.getBool(false) and rel{"accepted"}.len == 2 and
+          conv & ":000003" in $rel{"accepted"} and
+          "call-abc" in $rel{"accepted"} and
+          rel{"refused"}.len == 3, $rel)
+    check("context_release says it is only a preference",
+          rel{"note"}.getStr("").contains("only when context is reduced"), $rel)
+    let bad = call(nc, "recall", "context_release", %*{"callIds": []}, 10_000)
+    check("context_release refuses an empty or session-less call",
+          not bad{"ok"}.getBool(true), $bad)
 
   block exchangeTests:
     let rows = [
