@@ -2,8 +2,12 @@
 
 Design record. Items 1–4 shipped: exchange lookup, warning-time stub savings,
 bounded checkpoint history ([manual](../MANUAL.md#context-window)) and
-model-assisted release hints (`context_release`, below). The discovery
-proposals at the end remain open.
+model-assisted release hints (`context_release`, below). Of the discovery work
+below, Proposals A (frozen prompt hints for goal/recall/repomap), B
+(`niffler-tools` skill section) and C1–C2 (discover searches the hint and the
+component name; approximate fallback when exact word-AND finds nothing) are
+implemented; C3 (`x-harness.keywords` — the mechanism is in, no component
+declares one yet) and Proposal D (description hygiene) remain open.
 
 Baseline: Niffler `3c23c3c7`, billion-context
 `5c8061b8b`, magic-context `3417173f1`. This replaces the first ranking.
@@ -396,7 +400,7 @@ conversation's prompt or skills says it exists. It is reachable only if the
 model happens to run `discover` over that component. That is the most likely
 reason it looks unused — not a defect in the machinery.
 
-### Proposal A — per-component frozen one-line hints
+### Proposal A — per-component frozen one-line hints (shipped)
 
 The mechanism already exists: `prompt_hint` registers a static fragment into a
 named slot, rendered into the frozen prompt template for conversations started
@@ -419,7 +423,7 @@ enter as appended history, which is why they are legal under the frozen-prefix
 invariant); never add a line for a component that may be absent, because the
 component registers its own hint so an absent component simply has no line.
 
-### Proposal B — a "Context and durable state" section in `niffler-tools`
+### Proposal B — a "Context and durable state" section in `niffler-tools` (shipped)
 
 Docs-only, zero prefix cost, and the fastest to land: `skills/niffler-tools/SKILL.md`
 already has "Durable state" and "Context economy" sections. Add a short section
@@ -430,7 +434,7 @@ naming, one line each: `goal_set`/`goal_status` (the durable objective),
 The skill is loaded on demand, so this costs nothing until the model asks for
 Niffler tool guidance.
 
-### Proposal C — make `discover` tolerate natural language
+### Proposal C — make `discover` tolerate natural language (C1–C2 shipped, C3 mechanism only)
 
 Three small changes inside `core/catalog.nim`, all keeping the search
 deterministic:

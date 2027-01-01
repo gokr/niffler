@@ -22,7 +22,7 @@
 ## document), so a broken spill doc can never cost the last copy.
 
 import std/[json, sets, strutils]
-import niffler/[sdk, checkpointhistory]
+import niffler/[sdk, checkpointhistory, prompthint]
 
 const
   recallMaxBytes = 262_144     ## hard byte ceiling per recalled document
@@ -605,6 +605,20 @@ proc main() =
       okResult(%*{"accepted": accepted, "refused": refused,
         "note": "preferences recorded; results are elided only when context is reduced and still qualify (tool result, outside the most recent messages)",
         "applies": "the next context reduction"}))
+
+  # One static line into the frozen prompt template, so the recovery and
+  # release levers exist before the model needs them. Static capability text
+  # only; nothing volatile is put in the prefix.
+  var hinted = false
+  discard comp.onIdle(500) do (c: Component):
+    if hinted: return
+    hinted = registerPromptHint(c, "recall", "recovery-and-release",
+      "Before re-running a command or re-reading a file that compaction may " &
+      "have dropped, use context_recall: mode search finds messages, exchange " &
+      "opens a tool call with its result, history lists earlier checkpoints; " &
+      "every prune or stub notice names its ref. context_release records tool " &
+      "results you no longer need, so they may be elided when the context " &
+      "fills.")
 
   comp.run()
 

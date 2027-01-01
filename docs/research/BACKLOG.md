@@ -53,6 +53,10 @@ in the manual and active plan.
 
 ### Context, memory and payloads
 
+- **Long conversations** ([CONTEXT-PLUGINS.md](CONTEXT-PLUGINS.md)) —
+  evaluate optional release hints after measuring use of exchange lookup,
+  checkpoint history and warning-time reclaimable space.
+
 - **`memory` component — v1 shipped** (see [MEMORY.md](MEMORY.md)). Durable
   facts with subject keys and revisions, scoped `repo` (keyed on the PRIMARY
   checkout, so worktrees share it) / `dir` / `global` / `conversation`, a

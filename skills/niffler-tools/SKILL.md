@@ -81,6 +81,26 @@ stop calls. Follow those controls instead of tight empty polling.
 - `fetch` — HTTP(S) retrieval with HTML→text extraction, size caps and file
   spill for large bodies. ON-DEMAND. Not curl.
 
+## Context and durable state
+
+- **The objective** — `goal_set` / `goal_update` record what the user asked
+  for (with constraints and acceptance criteria) and it survives compaction
+  verbatim; `goal_status` re-reads it. Use it when the task outlives the
+  context window. A record a human wrote or corrected is theirs to change.
+- **Facts across conversations** — `memory_search` before assuming you are the
+  first to hit a build/dependency/flakiness problem; `memory_remember` when
+  you learn something verified, durable, non-obvious and actionable.
+- **Recovered history** — `context_recall` resolves a notice's ref
+  (`full`/`match`), searches the whole transcript (`search`, `scope: "all"`
+  included), opens a tool call with its result (`exchange`) and lists earlier
+  checkpoints (`history`). `context_release` marks tool results you no longer
+  need so the harness may elide them when the window fills.
+- **Orientation** — `repo_map` gives a ranked map of the workspace; call it
+  before broad exploration or after a refactor. An auto-appended map is a
+  snapshot from conversation start.
+- **Pressure** — `context_status` shows the window, thresholds, loss
+  attribution and the last reclaimable-space estimate.
+
 ## Durable state
 
 - `store` — `put/get/list/del` over the bus. Conversations, plugin records,

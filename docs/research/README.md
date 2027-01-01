@@ -11,6 +11,7 @@ checkouts, their pinned commits and which note read each one are indexed in
 
 | Document | What it is |
 |---|---|
+| [CONTEXT-PLUGINS.md](CONTEXT-PLUGINS.md) | Second look at billion-context and magic-context, kept as a design record: items 1–3 shipped (exchange recall, reclaimable-space estimate, checkpoint history); item 4 — model-assisted release hints — designed with a ladder placement and test plan, not built; comparison against both projects with row-by-row features, remaining gaps and verdict; and what the prompt and skills do (and do not) say about the existing goal, memory, recall, repomap and context_status components |
 | [STEAL-WAVE-3.md](STEAL-WAVE-3.md) | Nov 21–Dec 5 harness shelf scan, with emphasis on DeepSeek Harness, Pi and OpenCode: notice delivery, background Fabric, provider probes, and client settlement UI |
 | [CONTROL-MIDTURN.md](CONTROL-MIDTURN.md) | Proposal: why switching model, changing thinking effort or granting a root is refused with `busy` during a turn, which controls are safe to serve mid-turn (`roots` already promises "between tool calls"), the copy-and-writeback hazard that makes a naive fix lose the change, and the three slices |
 | [REBOOT.md](REBOOT.md) | The original design rationale (2026-08): processes instead of plugins, NATS as the single backbone, the SDK as the real product, payload/serialization and contract decisions |

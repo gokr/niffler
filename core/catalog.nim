@@ -564,6 +564,38 @@ proc declaredHint(schema: JsonNode): string =
   ## doc comments cannot carry that, and 65 MCP tools certainly cannot.
   schema{"x-harness"}{"hint"}.getStr("").splitWhitespace().join(" ")
 
+proc wordHits(words: seq[string], text: string): int =
+  ## How many query words occur — the approximate fallback's rank when no
+  ## haystack satisfies the primary word-AND contract.
+  for w in words:
+    if text.contains(w): inc result
+
+proc anyWordIn(words: seq[string], text: string): bool =
+  words.len == 0 or wordHits(words, text) > 0
+
+proc keywordsOf(schema: JsonNode): seq[string] =
+  ## `x-harness.keywords` (a string array): the words a model is likely to
+  ## search with, declared by the component, never shown. Same declaration
+  ## pattern as `derivable`/`releaseHints` — core names no tool.
+  let v = schema{"x-harness"}{"keywords"}
+  if v != nil and v.kind == JArray:
+    for item in v:
+      if item.kind == JString and item.getStr("").len > 0:
+        result.add item.getStr("").toLowerAscii()
+
+proc searchText(tool: ToolReg, component: string): string =
+  ## The one haystack `discover` matches against: tool name, description, the
+  ## declared `x-harness.hint` (the routing sentence — searchable, not only
+  ## displayed), declared keywords, and the owning component's name (so a
+  ## query naming the component reaches its tools even when the tool name
+  ## does not repeat it).
+  result = tool.name.toLowerAscii() & " " &
+    tool.schema{"description"}.getStr("").toLowerAscii() & " " &
+    component.toLowerAscii()
+  let hint = declaredHint(tool.schema)
+  if hint.len > 0: result &= " " & hint.toLowerAscii()
+  for kw in keywordsOf(tool.schema): result &= " " & kw
+
 proc allWordsIn(words: seq[string], text: string): bool =
   ## Every whitespace-separated query word must appear in the haystack.
   ## Models search with keyword phrases ("mechanical fan-out") that rarely
@@ -626,10 +658,16 @@ proc componentLine(reg: ComponentReg, hintCount = registryHintCount,
     result["more"] = %max(0, onDemandCount - hints.len)
 
 proc componentSummary(reg: ComponentReg, words: seq[string],
-                      limit = 0): JsonNode =
-  let componentMatches = allWordsIn(words, reg.name.toLowerAscii())
-  var direct = newJArray()
-  var onDemand = newJArray()
+                      limit = 0, approximate = false): JsonNode =
+  ## exact (default): every query word must match, today's behaviour.
+  ## approximate: ANY word may match, ranked by how many query words hit, so a
+  ## natural-language query gets a ranked list instead of an empty result;
+  ## `discover` falls back to it only when the exact search found nothing.
+  let componentMatches =
+    if approximate: anyWordIn(words, reg.name.toLowerAscii())
+    else: allWordsIn(words, reg.name.toLowerAscii())
+  var direct: seq[tuple[name: string, node: JsonNode]] = @[]
+  var onDemand: seq[tuple[name: string, node: JsonNode]] = @[]
   var tools: seq[ToolReg] = @[]
   for tool in reg.tools:
     tools.add(tool)
@@ -637,18 +675,35 @@ proc componentSummary(reg: ComponentReg, words: seq[string],
   for tool in tools:
     if tool.schema.isHidden():
       continue
-    let haystack = tool.name.toLowerAscii() & " " &
-      tool.schema{"description"}.getStr("").toLowerAscii()
-    let toolMatches = componentMatches or allWordsIn(words, haystack)
-    if not toolMatches:
+    let haystack = searchText(tool, reg.name)
+    let toolMatches =
+      if approximate: anyWordIn(words, haystack)
+      else: allWordsIn(words, haystack)
+    if not (componentMatches or toolMatches):
       continue
     let hint = toolHint(tool)
     if tool.schema.isOnDemand():
-      onDemand.add(hint)
+      onDemand.add (tool.name, hint)
     else:
-      direct.add(hint)
+      direct.add (tool.name, hint)
   if direct.len == 0 and onDemand.len == 0:
     return nil
+  if approximate:
+    # Rank by query-word hits (the component name already counted as one when
+    # it matched), ties by the existing name order: deterministic.
+    proc hitScore(name: string): int =
+      let tool = block:
+        var found: ToolReg
+        for t in reg.tools:
+          if t.name == name: found = t; break
+        found
+      max(wordHits(words, searchText(tool, reg.name)),
+          (if componentMatches: 1 else: 0))
+    proc byScore(a, b: tuple[name: string, node: JsonNode]): int =
+      result = cmp(hitScore(b.name), hitScore(a.name))
+      if result == 0: result = cmp(a.name, b.name)
+    direct.sort(byScore)
+    onDemand.sort(byScore)
   if limit > 0:
     # `component` + `query` filters inside a component; without a bound, one
     # MCP server answers with dozens of tools and kilobytes of descriptions.
@@ -656,8 +711,12 @@ proc componentSummary(reg: ComponentReg, words: seq[string],
       direct = direct[0 ..< limit]
     if onDemand.len > limit:
       onDemand = onDemand[0 ..< limit]
+  var d = newJArray()
+  for entry in direct: d.add entry.node
+  var od = newJArray()
+  for entry in onDemand: od.add entry.node
   return %*{"name": reg.name, "version": reg.version,
-            "direct": direct, "onDemand": onDemand}
+            "direct": d, "onDemand": od}
 
 proc registryAnswer(cat: Catalog, after: string): JsonNode =
   ## Sorted capability pages only (the administrative catalog is unchanged).
@@ -744,7 +803,21 @@ proc discover*(cat: Catalog, args: JsonNode): JsonNode =
         components.add(summary)
     result = %*{"components": components, "count": components.len}
     if components.len == 0:
-      result["next"] = %"Every keyword must match; try fewer keywords or discover {tools:[name]} for exact names."
+      # Approximate fallback: ANY word may match, ranked by hit count. Only
+      # reached when the exact word-AND search found nothing, so a precise
+      # query keeps today's behaviour and a natural-language question
+      # ("recover old history") gets a ranked list instead of a dead end.
+      for name in cat.sortedComponentNames():
+        let summary = componentSummary(cat.components[name], words,
+                                       approximate = true)
+        if summary != nil:
+          components.add(summary)
+      if components.len > 0:
+        result = %*{"components": components, "count": components.len,
+                    "approximate": true,
+                    "next": "Approximate match: no component matched every keyword; results are ranked by how many words matched. Add keywords or use discover {tools:[name]} for exact names."}
+      else:
+        result["next"] = %"Every keyword must match; try fewer keywords or discover {tools:[name]} for exact names."
     return result
 
   if not cat.components.hasKey(component):

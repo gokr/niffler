@@ -1056,7 +1056,10 @@ name-sorted pages, each bounded to 6000 encoded bytes including cursor
 metadata. It preserves on-demand routing hints. Continue a `hasMore` page
 with `discover {after: "<nextAfter>"}` (no query/component/tools).
 `limit` bounds summaries per exposure group (0 = all, maximum 200);
-`tools: []` behaves as omitted. Query words use case-insensitive word-AND;
+`tools: []` behaves as omitted. Query words use case-insensitive word-AND
+against the tool name, description, declared `x-harness.hint`,
+`x-harness.keywords` and the owning component name; if nothing matches, an
+approximate any-word pass runs and the reply carries `approximate: true`;
 a no-match answer includes that routing hint. The administrative catalog
 remains complete.
 

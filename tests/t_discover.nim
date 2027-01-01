@@ -92,10 +92,17 @@ proc discoveryUnitChecks() =
   check("component limit honored", cat.discover(%*{
     "component": "capability-000", "limit": 1})["component"]["onDemand"].len == 1)
   let missed = cat.discover(%*{"query": "mechanical nonexistent"})
-  check("empty word-AND search offers corrective hint",
-        missed["count"].getInt() == 0 and
-        missed["next"].getStr().contains("Every keyword must match") and
-        missed["next"].getStr().contains("tools:[name]"))
+  check("an approximate fallback answers a query the exact search could not",
+        missed["count"].getInt() > 0 and
+        missed["approximate"].getBool(false) and
+        missed["next"].getStr().contains("Approximate match") and
+        missed["next"].getStr().contains("tools:[name]"),
+        $missed)
+  let none = cat.discover(%*{"query": "zzzz-qqqq"})
+  check("a query nothing matches still returns nothing, with the hint",
+        none["count"].getInt() == 0 and none{"approximate"} == nil and
+        none["next"].getStr().contains("Every keyword must match") and
+        none["next"].getStr().contains("tools:[name]"), $none)
   check("word-AND search ignores word order and case",
         cat.discover(%*{"query": "FAN-OUT mechanical"})["count"].getInt() == 120)
   var after = ""
@@ -132,8 +139,49 @@ proc discoveryUnitChecks() =
   check("exhausted cursor returns empty page",
         cat.discover(%*{"after": seen[^1]}) == %*{"components": [], "count": 0})
 
+proc discoverySearchChecks() =
+  ## The haystack `discover` searches and the approximate ranking, pinned
+  ## without a bus: a declared hint, keywords and the component name are
+  ## searchable, and the exact search still wins when it can.
+  let cat = Catalog(components: initTable[string, ComponentReg](),
+                    toolIndex: initTable[string, string]())
+  cat.components["recall"] = ComponentReg(name: "recall", version: "0.1.0", tools: @[
+    ToolReg(name: "context_recall", component: "recall", schema: %*{
+      "type": "object",
+      "description": "Retrieve original content that was replaced.",
+      "x-harness": {"onDemand": true,
+                    "hint": "recover dropped history before repeating work",
+                    "keywords": ["history", "summary", "recover"]}}),
+    ToolReg(name: "context_release", component: "recall", schema: %*{
+      "type": "object",
+      "description": "Record a preference for results no longer needed.",
+      "x-harness": {"onDemand": true, "keywords": ["forget", "stale"]}})])
+  cat.toolIndex["context_recall"] = "recall"
+  cat.toolIndex["context_release"] = "recall"
+  let byHint = cat.discover(%*{"query": "dropped history"})
+  check("the declared hint is searchable, not only displayed",
+        byHint["count"].getInt() == 1 and
+        ($byHint).contains("context_recall"), $byHint)
+  let byKeyword = cat.discover(%*{"query": "forget"})
+  check("a declared keyword reaches a tool the description never names",
+        byKeyword["count"].getInt() == 1 and
+        ($byKeyword).contains("context_release"), $byKeyword)
+  let byComponent = cat.discover(%*{"query": "recall"})
+  check("the component name reaches its tools",
+        byComponent["count"].getInt() == 1 and
+        byComponent["components"][0]["onDemand"].len == 2, $byComponent)
+  let ranked = cat.discover(%*{"query": "history summary"})
+  check("an exact query is still exact (no approximate flag)",
+        ranked["count"].getInt() == 1 and ranked{"approximate"} == nil,
+        $ranked)
+  let approx = cat.discover(%*{"query": "history stale qqq-nomatch"})
+  check("the approximate fallback ranks and says it is approximate",
+        approx["count"].getInt() == 1 and
+        approx["approximate"].getBool(false), $approx)
+
 proc main() =
   discoveryUnitChecks()
+  discoverySearchChecks()
   if getEnv("NIF_DISCOVER_UNIT_ONLY") == "1":
     report("DISCOVER UNIT TEST")
     return

@@ -31,6 +31,7 @@ import std/[json, os, sequtils, strutils, times]
 import checksums/sha1
 import natsnim
 import niffler/sdk
+import niffler/prompthint
 import niffler/readscope
 import niffler/configowner
 import tags, score, repomap
@@ -366,11 +367,20 @@ discard comp.tool("repomap_config", %*{
   proc(c: Component, args: JsonNode): JsonNode = c.ownerOp(ownerStore, args))
 
 var declared = false
+var hinted = false
 discard comp.onIdle(200) do (c: Component):
   # Declare after registration: a request before comp.run() has no connection.
   # Best effort — a harness without the config component is a supported shape.
-  if declared: return
-  declared = c.declareConfig(declaration) or declared
+  if not declared:
+    declared = c.declareConfig(declaration) or declared
+  # The SAME seam carries the prompt hint: a second onIdle would REPLACE this
+  # one silently (Nim SDK, one handler per component), so both jobs live here.
+  if not hinted:
+    hinted = registerPromptHint(c, "repomap", "workspace-map",
+      "Call repo_map for a ranked map of the workspace before broad " &
+      "exploration — what the tree contains and what matters, in about 1KB. " &
+      "An auto-appended map, when present, is a snapshot from conversation " &
+      "start; it does not track your edits.")
 
 discard comp.selfTest(proc(c: Component, args: JsonNode): JsonNode =
   ## /doctor deep: map a tiny temp workspace and require real defs, then

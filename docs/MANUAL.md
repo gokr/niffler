@@ -4599,8 +4599,11 @@ registration time are excluded.
 
 `limit` is advertised for summaries (0 = all, otherwise up to 200 per
 exposure group). `tools: []` behaves as omitted, not as a schema lookup.
-A no-match query includes a hint that query keywords use word-AND; try fewer
-keywords or the component registry.
+A query matches when every keyword appears in a tool's name, description,
+declared `x-harness.hint`, declared `x-harness.keywords`, or its owning
+component's name. When no component matches every keyword, `discover` falls
+back to an approximate search (any keyword, ranked by hit count) marked
+`approximate: true`; a query nothing matches still returns the word-AND hint.
 
 
 ```json
@@ -5111,7 +5114,13 @@ itself.
   nothing. Registration is component-local state and only affects prompts
   composed *after* it — a frozen conversation is never rewritten.
   `prompt_hint` is `x-harness.hidden` too, so neither it nor `systemprompt`
-  ever appears in an LLM toolset.
+  ever appears in an LLM toolset. `memory` registers the durable-memory line,
+  and `goal`, `recall` and `repomap` each register ONE static sentence naming
+  their levers (the objective record, history recovery and release hints, the
+  workspace map) — all from their own idle seam via
+  `sdk/niffler/prompthint.nim`. Only static capability text goes there: the
+  goal record, memory recall block, repo map and context events enter as
+  appended history, which is the legal lane for anything that moves.
 
 ### The default component's prompt assembly
 

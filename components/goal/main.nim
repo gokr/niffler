@@ -34,6 +34,7 @@
 import std/[json, strutils, times]
 import niffler/sdk
 import niffler/goalrecord
+import niffler/prompthint
 
 const goalKind = "goal"
 
@@ -344,5 +345,19 @@ comp.tool(%*{"hidden": true, "runner": true, "timeoutMs": 15000,
        # the framed block that explains itself to the model.
        "objective": rec.objective,
        "text": renderGoalContext(rec, baseline)}
+
+# One static line into the frozen prompt template, registered once: without it
+# the objective record is reachable only through `discover`, which is why a
+# working component looked unused. Static capability text only — the RECORD
+# itself enters as appended history (drainGoal), never the prefix.
+var hinted = false
+discard comp.onIdle(500) do (c: Component):
+  if hinted: return
+  hinted = registerPromptHint(c, "goal", "objective-record",
+    "When the user states a multi-step objective, constraints or acceptance " &
+    "criteria, record it with goal_set (or goal_update) so it survives " &
+    "compaction and trim; goal_status re-reads the authoritative text after a " &
+    "compaction. A record the user wrote or corrected is theirs: ask them to " &
+    "change it rather than overwriting it.")
 
 comp.run()
