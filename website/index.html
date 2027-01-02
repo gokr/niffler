@@ -279,7 +279,11 @@
           <p data-i18n-html="f.proj.p">Context pressure walks a visible ladder: prune, then a
             replaceable compactor, then elision, then a last-resort trim. Nothing
             degrades silently — and everything dropped stays <em>recallable</em>.
-            A durable <code>goal</code> record keeps the objective in your own
+            The model can nominate results it no longer needs through
+            <code>context_release</code>; the runner re-validates them and elides
+            only qualified non-write results at the next reduction — the
+            canonical original stays recallable. A durable
+            <code>goal</code> record keeps the objective in your own
             words; after a trim or compaction it is re-stated verbatim, so a
             summary cites the goal instead of paraphrasing it. A trim or
             compaction also queues one bounded memory review, so the model can
@@ -357,10 +361,10 @@
         <p class="feat-label" data-i18n-html="ed.lab2">Conversations &amp; context</p>
         <ul class="features">
           <li><strong data-i18n="ed.steer.h">Steering</strong><span data-i18n="ed.steer.p">change model, provider, thinking, approvals, limits or title mid-turn — the running turn keeps its settings, the next one picks them up; a granted root applies from the next tool call</span></li>
-          <li><strong data-i18n="ed.recall.h">Full recall</strong><span data-i18n="ed.recall.p">trimmed or compacted-away messages stay searchable through <code>context_recall</code>, in this conversation or — with <code>scope: "all"</code> — every conversation, naming where each hit came from; <code>conversation_list</code> discovers them newest-first by id cursor</span></li>
+          <li><strong data-i18n="ed.recall.h">Full recall</strong><span data-i18n="ed.recall.p">trimmed or compacted-away messages stay searchable through <code>context_recall</code>, in this conversation or — with <code>scope: "all"</code> — every conversation, naming where each hit came from; mode <code>exchange</code> shows a search hit's tool call and result together, mode <code>history</code> lists the current and up to eight earlier checkpoints; <code>conversation_list</code> discovers them newest-first by id cursor</span></li>
           <li><strong data-i18n="ed.resume.h">Durable resume</strong><span data-i18n="ed.resume.p">canonical append-only history in the store — restart mid-task and continue, attachments included; a best-effort dispatch intent says whether a cut-off call may already have run, and x-harness.replay says whether repeating it is safe</span></li>
           <li><strong data-i18n="ed.controls.h">Per-conversation controls</strong><span data-i18n="ed.controls.p">tool allowlists, round/token/time/cost budgets, workspace pin plus extra roots (human-client grants apply directly; a model-requested grant needs approval, even under auto-approve), provider/model/effort pins — live mid-turn, with cost in exact micro-dollars</span></li>
-          <li><strong data-i18n="ed.introspect.h">Introspection</strong><span data-i18n="ed.introspect.p"><code>/export</code> the exact provider request, <code>prompt_preview</code>, <code>context_status</code> for context health and loss attribution, <code>session_info</code> for the cumulative cost ledger, <code>/compact</code> now — <code>--log=debug</code> logs per-model-call timing to <code>var/logs</code></span></li>
+          <li><strong data-i18n="ed.introspect.h">Introspection</strong><span data-i18n="ed.introspect.p"><code>/export</code> the exact provider request, <code>prompt_preview</code>, <code>context_status</code> for context health, loss attribution and the warning-time reclaimable estimate, <code>session_info</code> for the cumulative cost ledger, <code>/compact</code> now — <code>--log=debug</code> logs per-model-call timing to <code>var/logs</code></span></li>
           <li><strong data-i18n="ed.slash.h">Slash commands</strong><span data-i18n="ed.slash.p">built in — plus ones contributed by installed plugins and MCP servers</span></li>
         </ul>
       </div>
