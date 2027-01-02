@@ -2745,7 +2745,7 @@ var/nats-monitor-url
 会话——通过 `expert_follow {session_id}` 显式武装
 （受审批门控，默认关闭，且按需：用 `discover` +
 `invoke` 武装它，或在 shell 中用 `./var/bin/cli call expert_follow
-'{"session_id": "conv-…"}'`；在此之前组件是惰性的）——监视
+'{"session_id": "conv-…"}'`），或在启用下文可选加入的自动跟随后对符合条件的根会话自动武装；否则组件是惰性的——监视
 每个被跟随会话的
 `ev.session.<id>.*` 事件（toolcall start/done——判断触发器——轮次
 start/done、助手文本、token 增量的推理尾部，以及窗口 80% 处的
@@ -2783,14 +2783,34 @@ steer 被读作沉默，而非工具
 
 | Tool | What it does |
 |---|---|
-| `expert_follow {session_id, model?, provider?}` | 跟随一个会话（多目标：每个被跟随会话保留自己的帧、知识前缀、判断预算和按跟随指标）；重新跟随会重置其帧。判断调用必须同时有 model 与 provider：来自参数，或来自 `expert.follow` 设置中的 `judgeModel` / `judgeProvider`。两者缺一时跟随被拒绝（`code: judge-unconfigured`）——裁判绝不回退到恰好处于活跃状态的提供方。受审批门控。 |
+| `expert_follow {session_id, model?, provider?}` | 跟随一个会话（多目标：每个被跟随会话保留自己的帧、知识前缀、判断预算和按跟随指标）；重新跟随会重置其帧。判断调用必须同时有 model 与 provider：来自参数，或来自 `expert.follow` 设置中的 `judgeModel` / `judgeProvider`。两者缺一时跟随被拒绝（`code: judge-unconfigured`）——裁判绝不回退到恰好处于活跃状态的提供方。显式跟随会清除先前的人类退出选择。受审批门控。 |
 | `expert_unfollow {session_id?}` | 带 `session_id`：丢弃该跟随。不带：丢弃所有跟随并丢弃其帧。 |
 | `expert_reload` | 从实时目录重建每个被跟随会话的知识前缀（新缓存纪元）。 |
-| `expert_status {session_id?}` | 带 `session_id`：该跟随的帧、知识版本、按会话计数器（judgments、silences、steers、accepted、rejected、staleDrops、errors）、前缀诊断（`liveTools`、`skills`、`prefixChars`、`prefixBudgetTokens`）和裁判 token 总计（`tokens {prompt, cached, completion}`）。不带：被跟随目标加上生命周期诊断（相同的计数器和 token 总计，生命周期）。 |
+| `expert_status {session_id?}` | 带 `session_id`：该跟随的帧、知识版本、有效裁判（`model`/`provider`）及其按跟随覆盖（`overrideModel`/`overrideProvider`）、按会话计数器（judgments、silences、steers、accepted、rejected、staleDrops、errors）、前缀诊断（`liveTools`、`skills`、`prefixChars`、`prefixBudgetTokens`）和裁判 token 总计（`tokens {prompt, cached, completion}`）。不带：被跟随目标加上生命周期诊断（相同的计数器和 token 总计，生命周期）。 |
 
-该组件没有自己的配置：没有 `NIF_*` 变量会改变它如何
-跟随或判断（`NIF_LOG_LEVEL` 只决定其自身的
-`ev.log.expert` 行是否可见）。
+**自动跟随（`expert.follow`）。** 对等体可以自行武装：声明的
+`expert.follow` 域（`expert_config`，`config_list`/`config_patch`）包含
+`auto`（默认 `false`，也可用 `NIF_EXPERT_AUTO=1`）、`judgeModel` 与
+`judgeProvider`（两者都必须设置——不存在共享的默认裁判，因为 expert
+可以同时跟随使用不同模型的多个会话，而 harness 当前活跃提供方是完全不同的后端）、
+`minToolCalls`（默认 4）、`maxFollows`（默认 3）和 `skipPrefixes`
+（默认 `bench-,test-`）。未配置裁判时打开 `auto`（或在 `auto` 开启时清除任一裁判
+字段）会被所有者以 `code: judge-unconfigured` 拒绝。启用 `auto` 后，会话仅在满足
+以下条件时被自动跟随：是**根**会话（无 sessionmeta parent——跳过子代理）、
+已经投入工作（至少 `minToolCalls` 次工具调用且跨至少两个回合）、
+不匹配 `skipPrefixes`、未被人类 `expert_unfollow` 选择退出（持久记录，
+存储 kind `expert-optout`），且未超过 `maxFollows` 上限。
+每次跟随/取消跟随/steer 都会发出 `ev.expert.follow` /
+`ev.expert.unfollow` / `ev.expert.steer`（`{sessionId, auto, reason, …}`）。
+
+该组件自己的配置是声明的 `expert.follow` 域（`expert_config`；用
+`config_list`/`config_patch`、`/config expert.follow` 或 `/expert config`
+编辑）：`auto`、`judgeModel`、`judgeProvider`、`minToolCalls`、`maxFollows`
+和 `skipPrefixes`，各自都有 `NIF_EXPERT_*` 环境变量回退
+（`NIF_EXPERT_AUTO`、`NIF_EXPERT_JUDGE_MODEL`、`NIF_EXPERT_JUDGE_PROVIDER`、
+`NIF_EXPERT_MIN_TOOL_CALLS`、`NIF_EXPERT_MAX_FOLLOWS`、
+`NIF_EXPERT_SKIP_PREFIXES`）。`NIF_LOG_LEVEL` 只决定其自身的
+`ev.log.expert` 行是否可见。
 
 设计不变量：工作会话从不等待 expert
 （尽力而为、冷却、最新状态合并）；没有增长的 expert
@@ -2802,13 +2822,10 @@ steer 的唯一存储产物是被跟随会话中的并入消息记录）；失�
 传输错误都是沉默）；expert 从不行动——它只建议，且
 受审批门控的工作仍由工作会话的人类门控负责。
 
-前缀持有组件自己的策略、三个经评审的捆绑技能
-（`niffler-tools`、`niffler-fabric`、`niffler-harness`——一个遮蔽捆绑名称的项目或主目录技能
-会被拒绝，因此该允许清单就是信任
-边界），然后是所观察会话自己的工具视图：其冻结的直接
-暴露和工具允许清单（从 `core.prompt_preview` 读取）加上它可以 `discover` 的按需
-工具。绝不是全局 LLM 工具集——那会夸大
-一个较旧或列入允许清单的会话实际可以调用的内容。
+知识前缀持有组件自己的判断策略和上文所述的知识，然后是所观察会话
+自己的工具视图：其冻结的直接暴露和工具允许清单（从
+`core.prompt_preview` 读取）加上它可以 `discover` 的按需工具。绝不是全局
+LLM 工具集——那会夸大一个较旧或列入允许清单的会话实际可以调用的内容。
 
 ## Advisory discovery (`jev`) and the Von launcher
 

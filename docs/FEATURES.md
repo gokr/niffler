@@ -378,9 +378,12 @@ See [MANUAL.md](MANUAL.md) "Shipped components" (the per-component reference).
   program cache, artifact spill, cancellation, approval manifests by digest,
   forbidden-surface rejects, catalog-fingerprint checks, plus a guest reference
   tool and a stored program library.
-- `expert` — advisory peer: follow/unfollow/reload/status, bounded current-turn
-  observation, stateless LLM judge over a cache-stable knowledge prefix,
-  turn-bound advice with visibility and novelty gates, per-follow metrics.
+- `expert` — advisory peer: follow/unfollow/reload/status, opt-in automatic
+  following (`expert.follow` domain, requires a configured judge provider and
+  model), bounded current-turn observation, stateless LLM judge over a
+  cache-stable knowledge prefix (bundled skills, component descriptions,
+  plugin catalog), turn-bound advice with visibility and novelty gates,
+  per-follow metrics.
 - `jev` — advisory discovery over a local decision model (recommend, suggest,
   raw typed decide) plus per-turn shadow observations; strictly advisory and
   local-only by construction.
