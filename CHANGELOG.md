@@ -194,6 +194,11 @@ aims for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Pipewrap is marked as decided against (issue #21).** `docs/FEATURES.md`
+  records that a generic stdio/NDJSON transport for plain scripts will not be
+  built — components are the supported extension path — and that the one
+  supported envelope-only script is `examples/dialog/dialog.sh`.
+
 - **The website now covers the whole 0.7.0 surface.** The release line links
   the release notes and the paired niffler-tui 0.11.1, and the feature copy
   names the file-tool half of the conversation sandbox, live mid-turn controls
