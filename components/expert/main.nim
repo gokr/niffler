@@ -968,7 +968,18 @@ var
   gTurns = initTable[string, int]()      # sessionId -> turns seen (this process)
   gOptOut = initTable[string, bool]()    # durable human unfollows (loaded lazily)
   gOptOutLoaded = false
+  gSettingsLoaded = false
   gJudgeRefusalLogged = false
+
+proc ensureSettings(c: Component) =
+  ## Load the persisted expert.follow values on first use, from a HANDLER only
+  ## (never the idle pump: a store read there stalls every message owed). The
+  ## snapshot starts empty, so without this a restarted expert sees `auto`
+  ## off and no judge configured until someone happens to patch the settings
+  ## and fire ev.config.updated.
+  if gSettingsLoaded: return
+  gExpertSnap.refresh(c)
+  gSettingsLoaded = true
 
 proc expertConfigValue(name, envName, dflt: string): string =
   settingStr(gExpertSnap.values, name, envName, dflt)
@@ -1001,6 +1012,7 @@ proc loadOptOuts(comp: Component) =
 proc autoFollow(comp: Component, sessionId: string) =
   ## Evaluate the criteria and, when they hold, arm a follow exactly as
   ## expert_follow does. Cheap and side-effect free while `auto` is off.
+  comp.ensureSettings()
   if not settingBool(gExpertSnap.values, "auto", "NIF_EXPERT_AUTO", false):
     return
   let judge = resolveJudge("", "")
@@ -1205,6 +1217,7 @@ comp.tool:
     ## provider is active.
     if session_id.len == 0:
       return %*{"error": "expert_follow needs session_id"}
+    comp.ensureSettings()
     let judge = resolveJudge(model, provider)
     if judge.error.len > 0:
       return errResult(judge.error, "judge-unconfigured")
@@ -1316,11 +1329,17 @@ comp.tool:
          "tokens": {"prompt": f.tokPrompt,
                     "cached": f.tokCached,
                     "completion": f.tokCompletion}}
+    comp.ensureSettings()
+    let judge = resolveJudge("", "")
     var targets: seq[string] = @[]
     for sid in gFollows.keys:
       targets.add(sid)
     %*{"ok": true,
        "targets": targets,
+       "auto": settingBool(gExpertSnap.values, "auto", "NIF_EXPERT_AUTO", false),
+       "judgeModel": judge.model,
+       "judgeProvider": judge.provider,
+       "judgeConfigured": judge.error.len == 0,
        "follows": gFollows.len,
        "evaluating": gEvaluating,
        "pending": gPending,
@@ -1398,6 +1417,7 @@ proc expertOwnerOp(c: Component, args: JsonNode): JsonNode =
   result = c.ownerOp(expertStore, args)
   if result{"ok"}.getBool(false):
     gExpertSnap.refresh(c)
+    gSettingsLoaded = true
     gJudgeRefusalLogged = false
 
 discard comp.tool("expert_config", %*{
@@ -1417,6 +1437,7 @@ discard comp.on("ev.config.updated") do (c: Component, subject: string,
   let changed = payload{"domain"}.getStr("")
   if changed.len == 0 or changed == expertDomain:
     gExpertSnap.refresh(c)
+    gSettingsLoaded = true
     gJudgeRefusalLogged = false
 
 var expertDeclared = false

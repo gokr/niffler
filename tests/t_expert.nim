@@ -164,6 +164,28 @@ proc main() =
                          15_000)
   check("auto-follow allowed once a judge is configured",
         autoAllowed{"ok"}.getBool(false), $autoAllowed)
+  # A restarted expert must LOAD the stored settings: the snapshot starts
+  # empty and is only refreshed by ev.config.updated, so without an explicit
+  # load on first use a restart saw auto=false and no judge until someone
+  # patched the domain again.
+  discard call(nc, "core", "kill", %*{"name": "expert"}, 15_000)
+  sleep(300)
+  let respawned = call(nc, "core", "spawn",
+                       %*{"name": "expert", "binary": "var/bin/expert"}, 20_000)
+  check("expert respawned", respawned{"ok"}.getBool(false), $respawned)
+  check("expert re-registered", waitComponent(nc, "expert"))
+  var reloaded: JsonNode = nil
+  for _ in 0 ..< 50:
+    reloaded = call(nc, "expert", "expert_status", %*{}, 10_000)
+    if reloaded{"auto"}.getBool(false): break
+    sleep(100)
+  check("restarted expert loads auto from the store",
+        reloaded{"auto"}.getBool(false), $reloaded)
+  check("restarted expert loads the judge pair",
+        reloaded{"judgeConfigured"}.getBool(false) and
+        reloaded{"judgeModel"}.getStr("") == "mock-model" and
+        reloaded{"judgeProvider"}.getStr("") == "mock-provider", $reloaded)
+
   # With auto on, clearing the judge model must be refused too: that change
   # would leave automatic following armed without a judge.
   let resetJudge = call(nc, "config", "config_reset", %*{
