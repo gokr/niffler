@@ -290,8 +290,9 @@ components:
     required: false
     restart: on-failure
 
-  # Advisory peer (docs/research/EXPERT.md): follows one working session on demand,
-  # LLM-judged, turn-bound steer. Inert until expert_follow names a target.
+  # Advisory peer (docs/research/EXPERT.md): follows one or more working sessions,
+  # LLM-judged, turn-bound steer. Inert until armed by expert_follow or opt-in
+  # automatic following (expert.follow auto, requires a configured judge).
   - name: expert
     build: {lang: nim, src: components/expert/main.nim}
     binary: var/bin/expert

@@ -5757,8 +5757,9 @@ The `expert` component is a non-interactive advisory peer (design:
 sessions concurrently — armed explicitly with `expert_follow {session_id}`
 (approval-gated, off by default, and on demand: arm it with `discover` +
 `invoke`, or from a shell with `./var/bin/cli call expert_follow
-'{"session_id": "conv-…"}'`; the component is inert until then) — watches
-each followed session's
+'{"session_id": "conv-…"}'`) or, when the opt-in automatic following below is
+enabled, for eligible root conversations; otherwise the component is inert —
+watches each followed session's
 `ev.session.<id>.*` events (toolcall start/done — the judgment trigger — turn
 start/done, assistant text, the reasoning tail of token deltas, and a
 context-pressure trip at 80 % of the window) into a bounded per-session
@@ -5798,10 +5799,10 @@ best-effort: a gateway may ignore it.
 
 | Tool | What it does |
 |---|---|
-| `expert_follow {session_id, model?, provider?}` | Follow a session (multi-target: each followed session keeps its own frame, knowledge prefix, judgment budget and per-follow metrics); re-following resets its frame. Both a `model` and a `provider` are required for the judgment calls: the arguments pin a per-follow override, otherwise the CURRENT `expert.follow` judge settings apply — resolved at each judgment, so editing the settings fixes an already-followed session without re-following. Without either, the follow is refused with `code: judge-unconfigured` — the judge never falls back to whatever provider is active. Approval-gated. |
+| `expert_follow {session_id, model?, provider?}` | Follow a session (multi-target: each followed session keeps its own frame, knowledge prefix, judgment budget and per-follow metrics); re-following resets its frame. Both a `model` and a `provider` are required for the judgment calls: the arguments pin a per-follow override, otherwise the CURRENT `expert.follow` judge settings apply — resolved at each judgment, so editing the settings fixes an already-followed session without re-following. Without either, the follow is refused with `code: judge-unconfigured` — the judge never falls back to whatever provider is active. An explicit follow clears a prior human opt-out. Approval-gated. |
 | `expert_unfollow {session_id?}` | With `session_id`: drop that follow. Without: drop all follows and discard their frames. |
 | `expert_reload` | Rebuild the knowledge prefix of every followed session from the live catalog (new cache epoch). |
-| `expert_status {session_id?}` | With `session_id`: that follow's frame, knowledge version, per-session counters (judgments, silences, steers, accepted, rejected, staleDrops, errors), the prefix diagnostics (`liveTools`, `skills`, `prefixChars`, `prefixBudgetTokens`) and judge token totals (`tokens {prompt, cached, completion}`). Without: followed targets plus lifetime diagnostics (the same counters and token totals, lifetime). |
+| `expert_status {session_id?}` | With `session_id`: that follow's frame, knowledge version, effective judge (`model`/`provider`) and its per-follow override (`overrideModel`/`overrideProvider`), per-session counters (judgments, silences, steers, accepted, rejected, staleDrops, errors), the prefix diagnostics (`liveTools`, `skills`, `prefixChars`, `prefixBudgetTokens`) and judge token totals (`tokens {prompt, cached, completion}`). Without: followed targets plus lifetime diagnostics (the same counters and token totals, lifetime). |
 
 **From the terminal (`/expert`).** niffler-tui exposes the same controls as a
 built-in command: `/expert on` arms a follow for the shown conversation
@@ -5843,9 +5844,14 @@ game), every component's own one-line description (`reg.publish description`,
 shown by `discover` and matched by its query), every visible tool's
 description, and the observed session's own exposure and allowlist.
 
-The component has no configuration of its own: no `NIF_*` variable changes how
-it follows or judges (`NIF_LOG_LEVEL` only decides whether its own
-`ev.log.expert` lines are visible).
+The component's own configuration is the declared `expert.follow` domain
+(`expert_config`; edit it with `config_list`/`config_patch`, `/config
+expert.follow` or `/expert config`): `auto`, `judgeModel`, `judgeProvider`,
+`minToolCalls`, `maxFollows` and `skipPrefixes`, each with a `NIF_EXPERT_*`
+environment-variable fallback (`NIF_EXPERT_AUTO`, `NIF_EXPERT_JUDGE_MODEL`,
+`NIF_EXPERT_JUDGE_PROVIDER`, `NIF_EXPERT_MIN_TOOL_CALLS`,
+`NIF_EXPERT_MAX_FOLLOWS`, `NIF_EXPERT_SKIP_PREFIXES`). `NIF_LOG_LEVEL` only
+decides whether its own `ev.log.expert` lines are visible.
 
 Design invariants: the working session never waits for the expert
 (best-effort, cooldown, latest-state coalescing); no growing expert
@@ -5857,13 +5863,11 @@ steer is the folded message record in the followed conversation); fail closed
 transport error is silence); the expert never acts — it only suggests, and
 approval-gated work stays with the working session's human gate.
 
-The prefix holds the component's own policy, the three reviewed bundled skills
-(`niffler-tools`, `niffler-fabric`, `niffler-harness` — a project or home skill
-that shadows a bundled name is refused, so that allowlist is the trust
-boundary), then the observed session's own tool view: its frozen direct
-exposure and tool allowlist (read from `core.prompt_preview`) plus the on-demand
-tools it could `discover`. Never the global LLM toolset — that would overstate
-what an older or allowlisted session can actually call.
+The knowledge prefix holds the component's own judgment policy and the
+knowledge described above, then the observed session's own tool view: its
+frozen direct exposure and tool allowlist (read from `core.prompt_preview`)
+plus the on-demand tools it could `discover`. Never the global LLM toolset —
+that would overstate what an older or allowlisted session can actually call.
 
 ## Advisory discovery (`jev`) and the Von launcher
 
