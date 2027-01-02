@@ -411,7 +411,10 @@ comp.tool:
 `expert_follow` is still the explicit, approval-gated arming path. Automatic
 following is now an opt-in declared domain (`expert.follow`: `auto` default
 false, `minToolCalls`, `maxFollows`, `skipPrefixes`, `judgeModel`/
-`judgeProvider`): a ROOT conversation (no `sessionmeta.parent` — subagents are
+`judgeProvider` — the judge pair is REQUIRED: `auto` cannot be turned on
+without it, and every follow refuses to arm with `code: judge-unconfigured`
+when it is missing; there is no shared default judge because the expert can
+follow several conversations with different models): a ROOT conversation (no `sessionmeta.parent` — subagents are
 still never auto-followed), already engaged (≥ `minToolCalls` tool calls across
 ≥ 2 turns), not matching `skipPrefixes`, not opted out by a human
 `expert_unfollow` (durable `expert-optout` record), and under the cap. Arming

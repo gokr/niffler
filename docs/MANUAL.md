@@ -5798,7 +5798,7 @@ best-effort: a gateway may ignore it.
 
 | Tool | What it does |
 |---|---|
-| `expert_follow {session_id, model?, provider?}` | Follow a session (multi-target: each followed session keeps its own frame, knowledge prefix, judgment budget and per-follow metrics); re-following resets its frame. `model`/`provider` override the judgment calls for that follow; without them the judge runs on `llm`'s default backend (the active provider), which keeps judge cost off the worker's model. Approval-gated. |
+| `expert_follow {session_id, model?, provider?}` | Follow a session (multi-target: each followed session keeps its own frame, knowledge prefix, judgment budget and per-follow metrics); re-following resets its frame. Both a `model` and a `provider` are required for the judgment calls: the arguments pin a per-follow override, otherwise the CURRENT `expert.follow` judge settings apply — resolved at each judgment, so editing the settings fixes an already-followed session without re-following. Without either, the follow is refused with `code: judge-unconfigured` — the judge never falls back to whatever provider is active. Approval-gated. |
 | `expert_unfollow {session_id?}` | With `session_id`: drop that follow. Without: drop all follows and discard their frames. |
 | `expert_reload` | Rebuild the knowledge prefix of every followed session from the live catalog (new cache epoch). |
 | `expert_status {session_id?}` | With `session_id`: that follow's frame, knowledge version, per-session counters (judgments, silences, steers, accepted, rejected, staleDrops, errors), the prefix diagnostics (`liveTools`, `skills`, `prefixChars`, `prefixBudgetTokens`) and judge token totals (`tokens {prompt, cached, completion}`). Without: followed targets plus lifetime diagnostics (the same counters and token totals, lifetime). |
@@ -5816,10 +5816,13 @@ the counters. While the peer watches a conversation the TUI header shows an
 
 **Automatic following (`expert.follow`).** The peer can arm itself: the
 declared `expert.follow` domain (`expert_config`, `config_list`/`config_patch`)
-has `auto` (default `false`, also `NIF_EXPERT_AUTO=1`), `judgeModel` /
-`judgeProvider` (empty = the harness's active model/provider),
-`minToolCalls` (default 4), `maxFollows` (default 3) and `skipPrefixes`
-(default `bench-,test-`). With `auto` on, a conversation is followed only when
+has `auto` (default `false`, also `NIF_EXPERT_AUTO=1`), `judgeModel` and
+`judgeProvider` (BOTH required — there is no shared default judge because the
+expert can follow several conversations with different models, and the
+harness's active provider is a different backend entirely), `minToolCalls`
+(default 4), `maxFollows` (default 3) and `skipPrefixes`
+(default `bench-,test-`). Turning `auto` on (or clearing either judge field
+while it is on) is refused by the owner with `code: judge-unconfigured`. With `auto` on, a conversation is followed only when
 it is a **root** conversation (no sessionmeta parent — subagents are skipped),
 already engaged (at least `minToolCalls` tool calls across at least two turns),
 not matched by `skipPrefixes`, not opted out by a human `expert_unfollow` (the

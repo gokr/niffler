@@ -2918,7 +2918,7 @@ var/nats-monitor-url
 
 | Tool | What it does |
 |---|---|
-| `expert_follow {session_id, model?, provider?}` | 跟隨一個會話（多目標：每個被跟隨的會話保留其自有框架、知識前綴、判斷預算與逐跟隨指標）；重新跟隨會重設其框架。`model`/`provider` 會為該跟隨覆寫判斷呼叫；沒有它們時，評判者會跑在 `llm` 的預設後端（作用中的供應者）上，這使評判成本不落在工作者的模型上。受核准閘控。 |
+| `expert_follow {session_id, model?, provider?}` | 跟隨一個會話（多目標：每個被跟隨的會話保留其自有框架、知識前綴、判斷預算與逐跟隨指標）；重新跟隨會重設其框架。判斷呼叫必須同時有 model 與 provider：來自參數，或來自 `expert.follow` 設定中的 `judgeModel` / `judgeProvider`。兩者缺一時跟隨被拒絕（`code: judge-unconfigured`）——評判者絕不回退到恰好處於作用中的供應者。受核准閘控。 |
 | `expert_unfollow {session_id?}` | 有 `session_id` 時：捨棄該跟隨。沒有時：捨棄所有跟隨並丟棄其框架。 |
 | `expert_reload` | 從現行目錄重建每個被跟隨會話的知識前綴（新的快取世代）。 |
 | `expert_status {session_id?}` | 有 `session_id` 時：該跟隨的框架、知識版本、逐會話計數器（judgments、silences、steers、accepted、rejected、staleDrops、errors）、前綴診斷（`liveTools`、`skills`、`prefixChars`、`prefixBudgetTokens`）與評判 token 總計（`tokens {prompt, cached, completion}`）。沒有時：被跟隨的目標加上生命期診斷（相同的計數器與 token 總計，生命期）。 |

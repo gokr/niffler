@@ -271,6 +271,9 @@ proc clip(s: string, max: int): string =
   while cut > 0 and (s[cut].uint8 and 0xC0) == 0x80: dec cut
   result = s[0 ..< cut] & "..."
 
+proc resolveJudge(model, provider: string):
+    tuple[model, provider, error: string]
+
 proc resetFrame(f: var Follow, turnId, content: string) =
   f.turnId = turnId
   f.userRequest = clip(content, MaxField)
@@ -576,8 +579,9 @@ proc buildKnowledge(comp: Component, sessionId: string,
   f.prefixBudgetTokens = 0
   try:
     var resolveArgs = %*{}
-    if f.model.len > 0: resolveArgs["model"] = %f.model
-    if f.provider.len > 0: resolveArgs["provider"] = %f.provider
+    let judge = resolveJudge(f.model, f.provider)
+    if judge.model.len > 0: resolveArgs["model"] = %judge.model
+    if judge.provider.len > 0: resolveArgs["provider"] = %judge.provider
     let r = comp.request("llm", "llm_resolve", resolveArgs, 10_000)
     let ctx = r{"context"}.getInt(0)
     if ctx > 0:
@@ -694,6 +698,19 @@ proc evaluate(comp: Component, sessionId: string) =
   defer: gEvaluating = false
   if sessionId notin gFollows: return
   let snap = gFollows[sessionId]
+  # Resolve the judge at judgment time, not at follow time: a per-follow
+  # override wins, otherwise the CURRENT expert.follow judge settings apply —
+  # so setting or changing the judge fixes an already-followed conversation
+  # without re-following it. No judge configured means no call: fail closed
+  # rather than let llm fall back to whatever provider happens to be active.
+  let judge = resolveJudge(snap.model, snap.provider)
+  if judge.error.len > 0:
+    var f = gFollows[sessionId]
+    f.errors += 1; gErrors += 1
+    gFollows[sessionId] = f
+    comp.log("warn", "judgment skipped: judge not configured",
+             %*{"target": sessionId})
+    return
   let turnId = snap.turnId
   if turnId.len == 0: return  # no turn identity — cannot advise turn-bound
   var activities = newJArray()
@@ -727,14 +744,25 @@ proc evaluate(comp: Component, sessionId: string) =
     "stream": false,
     "maxTokens": JudgeMaxOutputTokens,
     "reasoning_effort": JudgeReasoningEffort}
-  if snap.model.len > 0: chatArgs["model"] = %snap.model
-  if snap.provider.len > 0: chatArgs["provider"] = %snap.provider
+  chatArgs["model"] = %judge.model
+  chatArgs["provider"] = %judge.provider
   var resp: JsonNode
+  # Count the attempt on both the follow and the aggregate before the call, so
+  # a request that never returns still shows up in the per-session readout
+  # (and burns the per-turn budget instead of retrying on every event).
+  block:
+    var f = gFollows[sessionId]
+    f.judgments += 1
+    f.turnJudgments += 1
+    gFollows[sessionId] = f
+  gJudgments += 1
   try:
-    gJudgments += 1
     resp = comp.request("llm", "chat", chatArgs, ChatTimeoutMs)
   except CatchableError as e:
+    var f = gFollows.getOrDefault(sessionId)
+    f.errors += 1
     gErrors += 1
+    gFollows[sessionId] = f
     comp.log("warn", "judgment failed", %*{"error": clip(e.msg, 160)})
     return
   # The await pumped taps: the follow may be gone or the turn replaced.
@@ -750,8 +778,6 @@ proc deliver(comp: Component, sessionId, turnId: string, resp: JsonNode) =
   ## ran — and writes it back before every exit.
   if sessionId notin gFollows: return
   var f = gFollows[sessionId]
-  f.judgments += 1
-  f.turnJudgments += 1
   let u = resp{"usage"}
   if u != nil:
     let pt = u{"prompt_tokens"}.getInt(0)
@@ -916,13 +942,13 @@ let expertDeclaration* = %*{
     "properties": {
       "auto": {"type": "boolean", "default": false, "x-config": {
         "title": "Follow conversations automatically",
-        "description": "Arm a follow by itself for root conversations that have already done real tool work. Off: only expert_follow arms a follow."}},
+        "description": "Arm a follow by itself for root conversations that have already done real tool work. Off: only expert_follow arms a follow. Needs judgeProvider and judgeModel configured; without them the owner refuses to turn it on and no follow is armed."}},
       "judgeModel": {"type": "string", "default": "", "x-config": {
         "title": "Judge model",
-        "description": "Model for the judgment calls (empty: the harness's active model — costs the worker's model more)."}},
+        "description": "Model for the judgment calls. Required: a follow (explicit or automatic) refuses to run unless BOTH judgeProvider and judgeModel are set — the judge has no shared default because the expert can follow several conversations with different models."}},
       "judgeProvider": {"type": "string", "default": "", "x-config": {
         "title": "Judge provider",
-        "description": "Provider nickname for the judgment calls (empty: the active provider)."}},
+        "description": "Provider nickname for the judgment calls (a stored provider or NIF_LLM_PROVIDERS entry). Required together with judgeModel."}},
       "minToolCalls": {"type": "integer", "minimum": 1, "maximum": 1000,
         "default": 4, "x-config": {
         "title": "Tool calls before auto-follow",
@@ -942,9 +968,26 @@ var
   gTurns = initTable[string, int]()      # sessionId -> turns seen (this process)
   gOptOut = initTable[string, bool]()    # durable human unfollows (loaded lazily)
   gOptOutLoaded = false
+  gJudgeRefusalLogged = false
 
 proc expertConfigValue(name, envName, dflt: string): string =
   settingStr(gExpertSnap.values, name, envName, dflt)
+
+proc resolveJudge(model, provider: string):
+    tuple[model, provider, error: string] =
+  ## A follow must name its judge. There is no shared default judge: the
+  ## expert can follow several conversations at once, so "the conversation's
+  ## own model" is not one model, and the harness's active provider is a
+  ## different backend entirely (it may be out of credit or serve other
+  ## models). Explicit arguments win; otherwise the expert.follow settings
+  ## (with their env migration path) supply both halves. Both are required.
+  result.model = if model.len > 0: model
+                 else: expertConfigValue("judgeModel", "NIF_EXPERT_JUDGE_MODEL", "")
+  result.provider = if provider.len > 0: provider
+                    else: expertConfigValue("judgeProvider", "NIF_EXPERT_JUDGE_PROVIDER", "")
+  if result.model.len == 0 or result.provider.len == 0:
+    result.error = "judge not configured: set judgeProvider and judgeModel in the " &
+      "expert.follow settings (/expert config), or pass provider and model to expert_follow"
 
 proc loadOptOuts(comp: Component) =
   if gOptOutLoaded: return
@@ -959,6 +1002,16 @@ proc autoFollow(comp: Component, sessionId: string) =
   ## Evaluate the criteria and, when they hold, arm a follow exactly as
   ## expert_follow does. Cheap and side-effect free while `auto` is off.
   if not settingBool(gExpertSnap.values, "auto", "NIF_EXPERT_AUTO", false):
+    return
+  let judge = resolveJudge("", "")
+  if judge.error.len > 0:
+    # Auto-follow is armed without a judge (only possible through the env
+    # migration path — the owner refuses to turn auto on without one). Do not
+    # spend traffic on a follow that could never be judged; say why once.
+    if not gJudgeRefusalLogged:
+      gJudgeRefusalLogged = true
+      comp.log("warn", "auto-follow skipped: judge not configured",
+               %*{"error": judge.error})
     return
   if sessionId in gFollows: return
   let maxFollows = settingInt(gExpertSnap.values, "maxFollows",
@@ -984,8 +1037,8 @@ proc autoFollow(comp: Component, sessionId: string) =
   except CatchableError:
     return
   var f = gFollows.getOrDefault(sessionId)
-  f.model = expertConfigValue("judgeModel", "NIF_EXPERT_JUDGE_MODEL", "")
-  f.provider = expertConfigValue("judgeProvider", "NIF_EXPERT_JUDGE_PROVIDER", "")
+  f.model = ""
+  f.provider = ""
   clearFrame(f)
   f.knowledge = buildKnowledge(comp, sessionId, f,
                                sessionVisibleTools(comp, sessionId))
@@ -1143,12 +1196,21 @@ comp.tool:
     ## you want a knowledgeable peer to keep this conversation on the correct
     ## Niffler tool for the job — never for work the agent should do itself.
     ## - session_id: the conversation id to follow (conv-*)
-    ## - model: optional model override for the judgment calls
-    ## - provider: optional provider for the judgment calls (a NIF_LLM_PROVIDERS
-    ##   nickname or stored provider) — keeps judge cost off the worker's model
+    ## - model: model for the judgment calls (defaults to the configured
+    ##   expert.follow judgeModel)
+    ## - provider: provider for the judgment calls (a NIF_LLM_PROVIDERS
+    ##   nickname or stored provider; defaults to the configured judgeProvider)
+    ## Both a model and a provider are required: without them the follow is
+    ## refused with code judge-unconfigured rather than judged by whatever
+    ## provider is active.
     if session_id.len == 0:
       return %*{"error": "expert_follow needs session_id"}
+    let judge = resolveJudge(model, provider)
+    if judge.error.len > 0:
+      return errResult(judge.error, "judge-unconfigured")
     var f = gFollows.getOrDefault(session_id)
+    # Store only the explicit per-follow override; the configured judge
+    # settings stay live for every follow that did not pin its own.
     f.model = model
     f.provider = provider
     clearFrame(f)
@@ -1228,12 +1290,15 @@ comp.tool:
       if session_id notin gFollows:
         return %*{"ok": false, "error": "not following " & session_id}
       let f = gFollows[session_id]
+      let eff = resolveJudge(f.model, f.provider)
       return %*{"ok": true,
          "target": session_id,
          "follows": gFollows.len,
          "turnId": f.turnId,
-         "model": f.model,
-         "provider": f.provider,
+         "model": eff.model,
+         "provider": eff.provider,
+         "overrideModel": f.model,
+         "overrideProvider": f.provider,
          "evaluating": gEvaluating,
          "pending": gPending,
          "knowledgeVersion": f.knowledgeVersion,
@@ -1274,6 +1339,67 @@ comp.tools[^1].schema["x-harness"] = %*{"onDemand": true}
 
 # Owner-side settings protocol for the expert.follow domain (config component
 # validates the schema and enforces approval; never call it directly).
+proc storedJudge(values: JsonNode): tuple[model, provider: string] =
+  ## The judge pair as recorded, without the env migration fallback.
+  if values == nil: return
+  if values{"judgeModel"} != nil and values{"judgeModel"}.kind == JString:
+    result.model = values{"judgeModel"}.getStr("")
+  if values{"judgeProvider"} != nil and values{"judgeProvider"}.kind == JString:
+    result.provider = values{"judgeProvider"}.getStr("")
+
+proc judgeConfigured(values: JsonNode): bool =
+  settingStr(values, "judgeModel", "NIF_EXPERT_JUDGE_MODEL", "").len > 0 and
+    settingStr(values, "judgeProvider", "NIF_EXPERT_JUDGE_PROVIDER", "").len > 0
+
+proc expertOwnerOp(c: Component, args: JsonNode): JsonNode =
+  ## Refuse a settings change that would arm automatic following without a
+  ## judge. The config component validates the schema; the owner owns this
+  ## combination rule (the schema subset has no dependent-required keyword).
+  ##
+  ## Only the change itself is judged: turning `auto` on needs a judge, and a
+  ## change that removes one half of an already-configured judge while `auto`
+  ## stays on is refused. A record that predates this rule (auto on, no judge)
+  ## can still be repaired one field at a time — refusing that would leave the
+  ## owner stuck.
+  let op = args{"op"}.getStr("")
+  if op in ["patch", "reset"]:
+    let current = c.loadOwnerValues(expertStore).values
+    # JsonNode is a ref: copy before mutating, or the "before" state would be
+    # changed in place and the comparison below would be against itself.
+    var next = if current != nil: current.copy() else: newJObject()
+    if op == "patch" and args{"patch"} != nil and args{"patch"}.kind == JObject:
+      for name, value in args{"patch"}.pairs:
+        if value == nil or value.kind == JNull:
+          if next.hasKey(name): next.delete(name)
+        else: next[name] = value
+    elif op == "reset":
+      let list = args{"properties"}
+      if list == nil or list.kind != JArray or list.len == 0:
+        next = newJObject()
+      else:
+        for item in list:
+          let name = item.getStr("")
+          if next.hasKey(name): next.delete(name)
+    let wasAuto = settingBool(current, "auto", "NIF_EXPERT_AUTO", false)
+    let isAuto = settingBool(next, "auto", "NIF_EXPERT_AUTO", false)
+    if isAuto and not judgeConfigured(next):
+      let before = storedJudge(current)
+      let after = storedJudge(next)
+      let brokeJudge = before.model.len > 0 and before.provider.len > 0 and
+        (after.model.len == 0 or after.provider.len == 0)
+      if not wasAuto:
+        return errResult("automatic following needs judgeProvider and judgeModel " &
+          "configured first (set them in the expert.follow settings)",
+          "judge-unconfigured")
+      if brokeJudge:
+        return errResult("automatic following is on: keep both judgeProvider and " &
+          "judgeModel set, or turn automatic following off first",
+          "judge-unconfigured")
+  result = c.ownerOp(expertStore, args)
+  if result{"ok"}.getBool(false):
+    gExpertSnap.refresh(c)
+    gJudgeRefusalLogged = false
+
 discard comp.tool("expert_config", %*{
   "type": "object",
   "properties": {
@@ -1284,14 +1410,14 @@ discard comp.tool("expert_config", %*{
   "required": ["op"],
   "description": "Owner-side settings protocol for the expert.follow configuration domain. Called by the config component, which validates the schema and enforces approval; never call it directly.",
   "x-harness": {"hidden": true}},
-  proc(c: Component, args: JsonNode): JsonNode =
-    c.ownerOp(expertStore, args))
+  proc(c: Component, args: JsonNode): JsonNode = expertOwnerOp(c, args))
 
 discard comp.on("ev.config.updated") do (c: Component, subject: string,
                                         payload: JsonNode):
   let changed = payload{"domain"}.getStr("")
   if changed.len == 0 or changed == expertDomain:
     gExpertSnap.refresh(c)
+    gJudgeRefusalLogged = false
 
 var expertDeclared = false
 discard comp.onIdle(500) do (c: Component):

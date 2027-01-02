@@ -66,8 +66,8 @@ proc main() =
     if not fileExists(repoRoot / "var" / "bin" / bin):
       fail("missing binary " & bin & " — run `make build` first")
       quit(1)
-  let sandbox = newCoreSandbox("expert", ["store", "bash", "git", "llm",
-                                          "skills", "expert"])
+  let sandbox = newCoreSandbox("expert", ["store", "config", "bash", "git",
+                                          "llm", "skills", "expert"])
   let root = sandbox.root
   echo "sandbox root: ", root
   # Replace the copied real llm binary with the test-only mock (no provider,
@@ -90,8 +90,10 @@ proc main() =
   var nc = waitConnect(url)
   defer: nc.close()
 
+  let mockLog = root / "var" / "mock-llm.jsonl"
   var coreProc = startComponent(sandbox.sandboxBin("niffler"), url, root = root,
-                                extra = [("NIF_AUTO_APPROVE", "1")],
+                                extra = [("NIF_AUTO_APPROVE", "1"),
+                                         ("NIF_MOCK_LOG", mockLog)],
                                 logFile = root / "var" / "test-logs" / "core-expert.log")
   defer: stopHard(coreProc)
 
@@ -108,10 +110,23 @@ proc main() =
   # scenario actually depends on (llm + expert register their tools, git
   # provides the git_diff tool the mock's steer names).
   check("store registered", waitComponent(nc, "store"))
+  check("config registered", waitComponent(nc, "config"))
   check("mock llm registered", waitComponent(nc, "llm"))
   check("git registered", waitComponent(nc, "git"))
   check("skills registered", waitComponent(nc, "skills"))
   check("expert registered", waitComponent(nc, "expert"))
+
+  # The expert declares its settings domain from its first idle tick (about
+  # half a second after registration), and config answers "not found" until
+  # that lands. Wait for the declaration before touching expert.follow.
+  var domainReady = false
+  for _ in 0 ..< 100:
+    let listed = call(nc, "config", "config_list", %*{})
+    for d in listed{"domains"}:
+      if d{"domain"}.getStr("") == "expert.follow": domainReady = true
+    if domainReady: break
+    sleep(100)
+  check("expert.follow domain declared", domainReady)
 
   # Watch the turn lifecycle events for the session we are about to run.
   var turnSub: ptr natsSubscription
@@ -122,7 +137,76 @@ proc main() =
 
   let sessionId = "conv-expert-" & $int(epochTime())
 
-  # Arm the expert BEFORE the turn so it sees the turn-start event.
+  # The judge must be configured: there is no shared default (the expert can
+  # follow several conversations with different models), and the harness's
+  # active provider is a different backend entirely.
+  let unconfigured = call(nc, "expert", "expert_follow",
+                          %*{"session_id": sessionId}, 15_000)
+  check("expert_follow refused without a configured judge",
+        not unconfigured{"ok"}.getBool(true) and
+        unconfigured{"code"}.getStr() == "judge-unconfigured" and
+        unconfigured{"error"}.getStr().contains("judgeProvider"), $unconfigured)
+  # Automatic following cannot be armed without a judge either: the owner
+  # refuses the settings change, not just the follow.
+  let autoRefused = call(nc, "config", "config_patch",
+                         %*{"domain": "expert.follow", "patch": {"auto": true}},
+                         15_000)
+  check("auto-follow refused without a configured judge",
+        not autoRefused{"ok"}.getBool(true) and
+        autoRefused{"error"}.getStr().contains("judgeProvider"), $autoRefused)
+  let setJudge = call(nc, "config", "config_patch", %*{
+    "domain": "expert.follow",
+    "patch": {"judgeProvider": "mock-provider", "judgeModel": "mock-model"}},
+    15_000)
+  check("judge settings accepted", setJudge{"ok"}.getBool(false), $setJudge)
+  let autoAllowed = call(nc, "config", "config_patch",
+                         %*{"domain": "expert.follow", "patch": {"auto": true}},
+                         15_000)
+  check("auto-follow allowed once a judge is configured",
+        autoAllowed{"ok"}.getBool(false), $autoAllowed)
+  # With auto on, clearing the judge model must be refused too: that change
+  # would leave automatic following armed without a judge.
+  let resetJudge = call(nc, "config", "config_reset", %*{
+    "domain": "expert.follow", "properties": ["judgeModel"]}, 15_000)
+  check("clearing the judge model refused while auto is on",
+        not resetJudge{"ok"}.getBool(true) and
+        resetJudge{"error"}.getStr().contains("judgeProvider"), $resetJudge)
+  # Auto off again: the three scenarios arm follows explicitly.
+  let autoOff = call(nc, "config", "config_patch",
+                     %*{"domain": "expert.follow", "patch": {"auto": false}},
+                     15_000)
+  check("auto-follow turned off", autoOff{"ok"}.getBool(false), $autoOff)
+
+  # A record that predates the rule (auto on, no judge — the state real
+  # deployments were left in) must be repair-able one field at a time: the
+  # owner refuses only arming auto without a judge and breaking a configured
+  # pair while auto is on, never the first half of a repair.
+  let cleared = call(nc, "config", "config_reset", %*{
+    "domain": "expert.follow",
+    "properties": ["judgeModel", "judgeProvider"]}, 15_000)
+  check("judge fields cleared while auto is off", cleared{"ok"}.getBool(false), $cleared)
+  discard call(nc, "store", "put", %*{"kind": "expert-settings", "id": "main",
+    "value": {"values": {"auto": true}}}, 10_000)
+  let repairOne = call(nc, "config", "config_patch", %*{
+    "domain": "expert.follow", "patch": {"judgeProvider": "mock-provider"}},
+    15_000)
+  check("legacy auto-on record can set judgeProvider first",
+        repairOne{"ok"}.getBool(false), $repairOne)
+  let repairTwo = call(nc, "config", "config_patch", %*{
+    "domain": "expert.follow", "patch": {"judgeModel": "mock-model"}}, 15_000)
+  check("then judgeModel", repairTwo{"ok"}.getBool(false), $repairTwo)
+  let breakPair = call(nc, "config", "config_reset", %*{
+    "domain": "expert.follow", "properties": ["judgeProvider"]}, 15_000)
+  check("breaking a configured pair while auto is on refused",
+        not breakPair{"ok"}.getBool(true) and
+        breakPair{"error"}.getStr().contains("judgeProvider"), $breakPair)
+  let autoOff2 = call(nc, "config", "config_patch",
+                      %*{"domain": "expert.follow", "patch": {"auto": false}},
+                      15_000)
+  check("auto-follow turned off again", autoOff2{"ok"}.getBool(false), $autoOff2)
+
+  # Arm the expert BEFORE the turn so it sees the turn-start event. No
+  # provider/model arguments: the configured judge settings supply both.
   let follow = call(nc, "expert", "expert_follow",
                     %*{"session_id": sessionId}, 15_000)
   check("expert_follow ok", follow{"ok"}.getBool(false), $follow)
@@ -178,6 +262,34 @@ proc main() =
   check("expert token accounting reports cached input",
         status{"tokens"}{"cached"}.getInt(0) >= 800 and
         status{"tokens"}{"prompt"}.getInt(0) >= 900, $status)
+  check("expert_status reports the configured judge",
+        status{"provider"}.getStr("") == "mock-provider" and
+        status{"model"}.getStr("") == "mock-model", $status)
+  # A settings change applies to an ALREADY-followed session without a
+  # re-follow: the judge is resolved at judgment time, not frozen at follow.
+  discard call(nc, "config", "config_patch", %*{
+    "domain": "expert.follow", "patch": {"judgeModel": "live-model"}}, 15_000)
+  let liveStatus = call(nc, "expert", "expert_status",
+                        %*{"session_id": sessionId}, 10_000)
+  check("settings change re-resolves the judge of an existing follow",
+        liveStatus{"model"}.getStr("") == "live-model", $liveStatus)
+  discard call(nc, "config", "config_patch", %*{
+    "domain": "expert.follow", "patch": {"judgeModel": "mock-model"}}, 15_000)
+  # The judge call carried the configured provider/model, never a default.
+  check("mock llm request log captured", fileExists(mockLog))
+  var sawJudge = false
+  var judgeProvider = ""
+  var judgeModel = ""
+  if fileExists(mockLog):
+    for line in lines(mockLog):
+      let row = parseJson(line)
+      if row{"sessionId"}.getStr("").startsWith("expert-"):
+        sawJudge = true
+        judgeProvider = row{"provider"}.getStr("")
+        judgeModel = row{"model"}.getStr("")
+  check("judge called with the configured provider and model",
+        sawJudge and judgeProvider == "mock-provider" and
+        judgeModel == "mock-model", $judgeProvider & " / " & $judgeModel)
   # The knowledge prefix embeds the reviewed bundled skills (the sandbox
   # runs the real skills component, so the load path is exercised end to
   # end) — the judge's steer guidance comes from them.
@@ -209,7 +321,8 @@ proc main() =
   sleep(9000)  # EvalCooldownMs spacing: this turn needs its own judgment
   let s2 = "conv-expert-" & $int(epochTime())
   let follow2 = call(nc, "expert", "expert_follow",
-                     %*{"session_id": s2}, 15_000)
+                     %*{"session_id": s2, "provider": "mock-provider",
+                        "model": "override-model"}, 15_000)
   check("expert_follow s2 ok", follow2{"ok"}.getBool(false), $follow2)
   let turn2 = call(nc, "core", "session",
                    %*{"sessionId": s2, "content": "Show me the diff",
@@ -224,6 +337,18 @@ proc main() =
                       %*{"session_id": s2}, 10_000)
   check("s2 turn-start rebuild changed the knowledge version",
         status2s{"knowledgeVersion"}.getStr("") != v1, $status2s)
+  check("per-follow model/provider override reported",
+        status2s{"provider"}.getStr("") == "mock-provider" and
+        status2s{"model"}.getStr("") == "override-model", $status2s)
+  var sawOverride = false
+  if fileExists(mockLog):
+    for line in lines(mockLog):
+      let row = parseJson(line)
+      if row{"sessionId"}.getStr("") == "expert-" & s2 and
+          row{"model"}.getStr("") == "override-model" and
+          row{"provider"}.getStr("") == "mock-provider":
+        sawOverride = true
+  check("judge override reached the llm call", sawOverride)
 
   # Scenario 3 — tool-change gate: a steer naming only tools already in the
   # activity frame (the worker is mid-bash) is repetition, not a correction.

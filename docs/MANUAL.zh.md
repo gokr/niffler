@@ -2783,7 +2783,7 @@ steer 被读作沉默，而非工具
 
 | Tool | What it does |
 |---|---|
-| `expert_follow {session_id, model?, provider?}` | 跟随一个会话（多目标：每个被跟随会话保留自己的帧、知识前缀、判断预算和按跟随指标）；重新跟随会重置其帧。`model`/`provider` 为该跟随覆盖判断调用；不带它们时，裁判运行在 `llm` 的默认后端（活跃提供方）上，这使裁判成本不落在工作器的模型上。受审批门控。 |
+| `expert_follow {session_id, model?, provider?}` | 跟随一个会话（多目标：每个被跟随会话保留自己的帧、知识前缀、判断预算和按跟随指标）；重新跟随会重置其帧。判断调用必须同时有 model 与 provider：来自参数，或来自 `expert.follow` 设置中的 `judgeModel` / `judgeProvider`。两者缺一时跟随被拒绝（`code: judge-unconfigured`）——裁判绝不回退到恰好处于活跃状态的提供方。受审批门控。 |
 | `expert_unfollow {session_id?}` | 带 `session_id`：丢弃该跟随。不带：丢弃所有跟随并丢弃其帧。 |
 | `expert_reload` | 从实时目录重建每个被跟随会话的知识前缀（新缓存纪元）。 |
 | `expert_status {session_id?}` | 带 `session_id`：该跟随的帧、知识版本、按会话计数器（judgments、silences、steers、accepted、rejected、staleDrops、errors）、前缀诊断（`liveTools`、`skills`、`prefixChars`、`prefixBudgetTokens`）和裁判 token 总计（`tokens {prompt, cached, completion}`）。不带：被跟随目标加上生命周期诊断（相同的计数器和 token 总计，生命周期）。 |
